@@ -1,5 +1,10 @@
 # Vulkan sur l'UJC201 — branche `rc-4.19.325-vulkan` (EXPÉRIMENTAL)
 
+> **29/11/2026** : `rc-4.19.325` contient maintenant cette branche (merge `97d91254c`, demande utilisateur) : son
+> noyau a aussi le pilote DDK 1.11 et n'affiche rien sans le paquet Vulkan. La CI de `rc-4.19.*` construit le paquet
+> comme celle de `-vulkan`, et ses zips noyau refusent de s'installer sans lui (`make_twrp_zips.py` lit le pilote dans
+> `ac8257_ujc201_defconfig`, plus seulement le nom de branche). La ROM LineageOS 17.1 pose le paquet elle-même.
+
 Objectif : Vulkan 1.1 pour les applis, sans rien casser du reste (affichage, vidéo, caméra, Android Auto, CarPlay),
 et retour à l'état stock par un simple changement de noyau.
 

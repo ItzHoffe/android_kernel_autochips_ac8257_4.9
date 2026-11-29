@@ -31,6 +31,20 @@ DATE = (2020, 1, 1, 0, 0, 0)
 # Kernels of a -vulkan branch (PowerVR DDK 1.11 driver): their zips refuse to install without the Vulkan package
 # (tools/gpu/make_vulkan_package.py) on /vendor, which gives that driver its user space
 GPU_DDK111 = "PowerVR DDK 1.11 driver: needs /vendor/librehu/ddk111 (librehu_gpu_ddk111_twrp.zip)\n"
+UJC201_DEFCONFIG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "arch", "arm64", "configs",
+                                "ac8257_ujc201_defconfig")
+
+
+def ddk111_kernel(branch):
+    """A kernel with the PowerVR DDK 1.11 driver: a -vulkan branch, or any branch whose UJC201 defconfig picks DDK 1.11
+    (rc-4.19.325 since the merge of rc-4.19.325-vulkan, 29/11/2026), whatever its name."""
+    if branch.endswith("-vulkan"):
+        return True
+    try:
+        with open(UJC201_DEFCONFIG) as f:
+            return 'CONFIG_MTK_GPU_VERSION="rgx clark m1.11' in f.read()
+    except OSError:
+        return False
 
 
 def kernel_sum(data, name):
@@ -99,7 +113,7 @@ def kernel32(dist, branch, version, variant):
         sys.exit(f"boot_ac8257_bootmenu_{variant}.img: {len(boot)} bytes, 32 MiB expected")
     files = {"boot.img": boot, "boot.img.sha256": f"{hashlib.sha256(boot).hexdigest()}  boot.img\n",
              "branch": branch + "\n", "android": base + "\n"}
-    if branch.endswith("-vulkan"):
+    if ddk111_kernel(branch):
         files["gpu_ddk111"] = GPU_DDK111
     write_zip(os.path.join(dist, f"librehu_kernel32_twrp_{base}.zip"), "librehu_kernel32", version, "kernel32-install.sh",
               files)
@@ -131,7 +145,7 @@ def main():
     files["kernels.sha256"] = "".join(f"{kernel_sum(d, n)}  {n}\n" for n, d in images.items())
     files["branch"] = branch + "\n"
     files["android"] = variant + "\n"
-    if branch.endswith("-vulkan"):
+    if ddk111_kernel(branch):
         files["gpu_ddk111"] = GPU_DDK111
     write_zip(os.path.join(dist, f"librehu_conn_modules_twrp_{variant}.zip"), "librehu_conn_modules", version,
               "modules-install.sh", files)

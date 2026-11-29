@@ -229,7 +229,8 @@ jobs:
     # driver of these kernels, librehu_gpu_ddk111_twrp.zip and librehu_gpu_ddk111_remove_twrp.zip. Blobs of a pinned
     # commit (tools/gpu/ddk111_blobs.sha256), ABI check against VNDK 28, the API 28 LLNDK and the stock vendor libraries
     # (tools/gpu/unit_vendor.json), then the zips' tests on a fake stock vendor (tools/gpu/test_twrp_zips.sh).
-    if: endsWith(github.ref_name, '-vulkan')
+    # rc-4.19.*: the release candidate has the DDK 1.11 driver since the merge of rc-4.19.325-vulkan (29/11/2026).
+    if: endsWith(github.ref_name, '-vulkan') || startsWith(github.ref_name, 'rc-4.19')
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     steps:
@@ -296,11 +297,11 @@ jobs:
           ls -l dist
           TAG="latest-$BRANCH"
           NAME="r${GITHUB_RUN_NUMBER}-${GITHUB_SHA::9}"
-          case "$BRANCH" in *-vulkan) TITLE="Noyau 4.19 Vulkan (experimental) $NAME";; *) TITLE="Noyau 4.19 RC $NAME";; esac
+          case "$BRANCH" in *-vulkan) TITLE="Noyau 4.19 Vulkan (experimental) $NAME";; rc-4.19.*) TITLE="Noyau 4.19 RC Vulkan (DDK 1.11) $NAME";; *) TITLE="Noyau 4.19 RC $NAME";; esac
           printf 'version=%s\nbranch=%s\ncommit=%s\nrun=%s\ndate=%s\nvariants=a9 a9-lto32 a10-lto32 a11-lto32\n' "$NAME" "$BRANCH" "$GITHUB_SHA" \
             "$GITHUB_RUN_NUMBER" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > dist/release.txt
           {
-            case "$BRANCH" in *-vulkan)
+            case "$BRANCH" in *-vulkan|rc-4.19.*)
             echo "**EXPERIMENTAL - Vulkan** : pilote GPU PowerVR DDK 1.11 (au lieu du 1.10 stock) et paquet Vulkan 1.1. Lire docs/VULKAN.md avant tout essai."
             echo
             echo "**Ordre obligatoire** : 1) \`librehu_gpu_ddk111_twrp.zip\` (paquet Vulkan sur /vendor, inactif sous tout autre noyau), 2) \`librehu_kernel32_twrp_<v>.zip\` (refuse sans le paquet). Les noyaux de cette release n'affichent rien sans le paquet : ne pas flasher \`boot_*.img\` ni \`recovery_test_*.img\` a la main avant."
