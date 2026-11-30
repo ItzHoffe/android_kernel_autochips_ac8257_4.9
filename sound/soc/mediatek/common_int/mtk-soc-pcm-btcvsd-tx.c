@@ -347,7 +347,9 @@ static int mtk_pcm_btcvsd_tx_copy(struct snd_pcm_substream *substream,
 	/* get total bytes to copy */
 	char *data_w_ptr = (char *)dst;
 
-	count = btcvsd_frame_to_bytes(substream, count);
+	/* LibreHU: copy_user (4.13+) gives count in bytes already; converting it again as frames made the
+	 * driver move 2x (mono RX) / 4x (stereo TX) the bytes asked, past the HAL buffer.
+	 */
 	AudDrv_btcvsd_write(data_w_ptr, count);
 
 #if defined(LOGBT_ON)
