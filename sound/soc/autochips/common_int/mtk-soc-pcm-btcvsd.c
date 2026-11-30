@@ -413,6 +413,8 @@ int AudDrv_BTCVSD_IRQ_handler(void)
 {
 	kal_uint32 uPacketType, uPacketNumber, uPacketLength, uBufferCount_TX,
 		uBufferCount_RX, uControl;
+	/* LibreHU: data moved by this interrupt (see below) */
+	bool rx_moved = false, tx_moved = false;
 
 #if defined(LOGBT_ON)
 	pr_debug("+%s, irq=%d\n", __func__, btcvsd_irq_number);
@@ -519,6 +521,8 @@ int AudDrv_BTCVSD_IRQ_handler(void)
 
 		writeToBT_cnt++;
 		readFromBT_cnt++;
+		rx_moved = true;
+		tx_moved = true;
 	} else {
 		if (btsco.pRX) {
 			if (btsco.uRXState == BT_SCO_RXSTATE_RUNNING ||
@@ -554,6 +558,7 @@ int AudDrv_BTCVSD_IRQ_handler(void)
 						uPacketNumber, uBufferCount_RX,
 						uControl);
 					readFromBT_cnt++;
+					rx_moved = true;
 				} else {
 					btsco.pRX->fOverflow =
 						true; /*KAL_TRUE;*/
@@ -597,6 +602,7 @@ int AudDrv_BTCVSD_IRQ_handler(void)
 						uPacketType, uPacketLength,
 						uPacketNumber, uBufferCount_TX);
 					writeToBT_cnt++;
+					tx_moved = true;
 				} else {
 					btsco.pTX->fUnderflow =
 						true; /*KAL_TRUE;*/
@@ -617,13 +623,15 @@ int AudDrv_BTCVSD_IRQ_handler(void)
 	    btsco.uRXState == BT_SCO_RXSTATE_ENDING) {
 		BTCVSD_read_wait_queue_flag = 1;
 		wake_up_interruptible(&BTCVSD_Read_Wait_Queue);
-		snd_pcm_period_elapsed(BT_CVSD_Mem.RX_substream);
+		if (rx_moved)
+			snd_pcm_period_elapsed(BT_CVSD_Mem.RX_substream);
 	}
 	if (btsco.uTXState == BT_SCO_TXSTATE_RUNNING ||
 	    btsco.uTXState == BT_SCO_TXSTATE_ENDING) {
 		BTCVSD_write_wait_queue_flag = 1;
 		wake_up_interruptible(&BTCVSD_Write_Wait_Queue);
-		snd_pcm_period_elapsed(BT_CVSD_Mem.TX_substream);
+		if (tx_moved)
+			snd_pcm_period_elapsed(BT_CVSD_Mem.TX_substream);
 	}
 
 AudDrv_BTCVSD_IRQ_handler_exit:
@@ -839,7 +847,7 @@ ssize_t AudDrv_btcvsd_read(char __user *data, size_t count)
 			ret = wait_event_interruptible_timeout(
 				BTCVSD_Read_Wait_Queue,
 				BTCVSD_read_wait_queue_flag,
-				nsecs_to_jiffies(read_timeout_limit));
+				nsecs_to_jiffies(read_timeout_limit) + 1);
 			t2 = sched_clock();
 			t2 = t2 - t1; /* in ns (10^9) */
 
@@ -875,11 +883,17 @@ ssize_t AudDrv_btcvsd_read(char __user *data, size_t count)
 					rx_timeout = true;
 					return read_count;
 				}
-			} else if (ret == 1) {
-/* condition is true after timeout */
+			} else {
+				/* LibreHU: an interrupt came; the next awaited
+				 * interrupt gets its own budget (upstream
+				 * wait_for_bt_irq()): a 512-byte read of the
+				 * MediaTek HAL needs three interrupts.
+				 */
+				max_timeout_trial = 2;
 #if defined(LOGBT_ON)
-				pr_debug("%s(), timeout, condition is true\n",
-					 __func__);
+				if (ret == 1)
+					pr_debug("%s(), timeout, condition is true\n",
+						 __func__);
 #endif
 			}
 		}
@@ -1132,7 +1146,7 @@ ssize_t AudDrv_btcvsd_write(const char __user *data, size_t count)
 			ret = wait_event_interruptible_timeout(
 				BTCVSD_Write_Wait_Queue,
 				BTCVSD_write_wait_queue_flag,
-				nsecs_to_jiffies(write_timeout_limit));
+				nsecs_to_jiffies(write_timeout_limit) + 1);
 			t2 = sched_clock();
 			t2 = t2 - t1; /* in ns (10^9) */
 
@@ -1168,13 +1182,12 @@ ssize_t AudDrv_btcvsd_write(const char __user *data, size_t count)
 					tx_timeout = true;
 					return written_size;
 				}
-			} else if (ret == 1) {
-				/* condition is true after timeout */
-				pr_warn("%s(), timeout, condn is true\n",
-					__func__);
 			} else {
-				pr_warn("%s(), condn is true before timeout\n",
-					__func__);
+				/* LibreHU: an interrupt came; the next awaited
+				 * interrupt gets its own budget (upstream
+				 * wait_for_bt_irq()).
+				 */
+				max_timeout_trial = 2;
 			}
 		}
 		/* here need to wait for interrupt handler */
