@@ -554,6 +554,139 @@ static void tpd_create_attributes(struct device *dev, struct tpd_attrs *attrs)
 		device_create_file(dev, attrs->attr[--num]);
 }
 
+/* The input device and what goes with it, once a touch driver is loaded (at boot, or later by tpd_retry_work). */
+static void tpd_register_input(struct platform_device *pdev, int touch_type)
+{
+	touch_resume_workqueue = create_singlethread_workqueue("touch_resume");
+	INIT_WORK(&touch_resume_work, touch_resume_workqueue_callback);
+	/* use fb_notifier */
+	tpd_fb_notifier.notifier_call = tpd_fb_notifier_callback;
+	if (fb_register_client(&tpd_fb_notifier))
+		TPD_DMESG("register fb_notifier fail!\n");
+	/* TPD_TYPE_CAPACITIVE handle */
+	if (touch_type == 1) {
+
+		set_bit(ABS_MT_TRACKING_ID, tpd->dev->absbit);
+		set_bit(ABS_MT_TOUCH_MAJOR, tpd->dev->absbit);
+		set_bit(ABS_MT_TOUCH_MINOR, tpd->dev->absbit);
+		set_bit(ABS_MT_POSITION_X, tpd->dev->absbit);
+		set_bit(ABS_MT_POSITION_Y, tpd->dev->absbit);
+		input_set_abs_params(tpd->dev,
+			ABS_MT_POSITION_X, 0, TPD_RES_X, 0, 0);
+		input_set_abs_params(tpd->dev,
+			ABS_MT_POSITION_Y, 0, TPD_RES_Y, 0, 0);
+#if defined(CONFIG_MTK_S3320) || defined(CONFIG_MTK_S3320_47) \
+	|| defined(CONFIG_MTK_S3320_50) || defined(CONFIG_MTK_MIT200) \
+	|| defined(CONFIG_TOUCHSCREEN_SYNAPTICS_S3528) \
+	|| defined(CONFIG_MTK_S7020) \
+	|| defined(CONFIG_TOUCHSCREEN_MTK_SYNAPTICS_3320_50)
+		input_set_abs_params(tpd->dev,
+		ABS_MT_PRESSURE, 0, 255, 0, 0);
+		input_set_abs_params(tpd->dev,
+			ABS_MT_WIDTH_MAJOR, 0, 15, 0, 0);
+		input_set_abs_params(tpd->dev, ABS_MT_WIDTH_MINOR, 0, 15, 0, 0);
+		input_mt_init_slots(tpd->dev, 10, 0);
+#else
+		input_set_abs_params(tpd->dev,
+			ABS_MT_TOUCH_MAJOR, 0, 100, 0, 0);
+		input_set_abs_params(tpd->dev,
+			ABS_MT_TOUCH_MINOR, 0, 100, 0, 0);
+#endif /* CONFIG_MTK_S3320 */
+		TPD_DEBUG("Cap touch panel driver\n");
+	}
+	input_set_abs_params(tpd->dev, ABS_X, 0, TPD_RES_X, 0, 0);
+	input_set_abs_params(tpd->dev, ABS_Y, 0, TPD_RES_Y, 0, 0);
+	input_abs_set_res(tpd->dev, ABS_X, TPD_RES_X);
+	input_abs_set_res(tpd->dev, ABS_Y, TPD_RES_Y);
+	input_set_abs_params(tpd->dev, ABS_PRESSURE, 0, 255, 0, 0);
+	input_set_abs_params(tpd->dev, ABS_MT_TRACKING_ID, 0, 10, 0, 0);
+
+	if (input_register_device(tpd->dev))
+		TPD_DMESG("input_register_device failed.(tpd)\n");
+	else
+		tpd_register_flag = 1;
+	if (g_tpd_drv->tpd_have_button)
+		tpd_button_init();
+
+	if (g_tpd_drv->attrs.num)
+		tpd_create_attributes(&pdev->dev, &g_tpd_drv->attrs);
+
+}
+
+/*
+ * LibreHU: a start with the ignition off finds the touch controller without its supply (30/11/2026: the head unit
+ * came back right after a shutdown, ignition still off; the sound processor was unpowered too). Every driver fails its
+ * probe once and the stock code never tries again: no touch until the next boot. Here the drivers are tried again
+ * when the screen comes on (the ignition is back) and on request (mtk_tpd.retry_probe, written by LibreHU-service at
+ * the ignition on), at most TPD_RETRY_MAX times; the input device is then registered and Android takes it as a
+ * hot-plugged one. The GT9xx driver removes its I2C driver after a failed probe, so it can be tried again; the others
+ * keep theirs and only log an error on a second try.
+ */
+#define TPD_RETRY_MAX		20
+#define TPD_RETRY_DELAY_MS	1000
+static struct platform_device *tpd_retry_pdev;
+static int tpd_retries;
+static DEFINE_MUTEX(tpd_retry_lock);
+static struct notifier_block tpd_retry_fb_nb;
+
+static void tpd_retry_work_func(struct work_struct *work)
+{
+	int i;
+
+	mutex_lock(&tpd_retry_lock);
+	if (g_tpd_drv || !tpd_retry_pdev || tpd_retries >= TPD_RETRY_MAX)
+		goto out;
+	tpd_retries++;
+	TPD_DMESG("no touch driver at boot: trying the drivers again (%d/%d)\n", tpd_retries, TPD_RETRY_MAX);
+	for (i = 1; i < TP_DRV_MAX_COUNT; i++) {
+		if (tpd_driver_list[i].tpd_device_name == NULL)
+			continue;
+		tpd_driver_list[i].tpd_local_init();
+		if (tpd_load_status == 1) {
+			g_tpd_drv = &tpd_driver_list[i];
+			break;
+		}
+	}
+	if (g_tpd_drv) {
+		TPD_DMESG("touch driver %s loaded on try %d\n", g_tpd_drv->tpd_device_name, tpd_retries);
+		fb_unregister_client(&tpd_retry_fb_nb);
+		/* A driver that failed may have renamed it (Himax: "no-use_tpd"); Android and LibreHU look for mtk-tpd. */
+		tpd->dev->name = TPD_DEVICE;
+		tpd_register_input(tpd_retry_pdev, 1);
+	} else if (tpd_retries >= TPD_RETRY_MAX) {
+		TPD_DMESG("still no touch driver after %d tries: given up until the next boot\n", tpd_retries);
+		fb_unregister_client(&tpd_retry_fb_nb);
+	}
+out:
+	mutex_unlock(&tpd_retry_lock);
+}
+static DECLARE_DELAYED_WORK(tpd_retry_work, tpd_retry_work_func);
+
+static int tpd_retry_fb_callback(struct notifier_block *self, unsigned long event, void *data)
+{
+	struct fb_event *evdata = data;
+
+	if (event != FB_EVENT_BLANK || !evdata || !evdata->data)
+		return 0;
+	/* The panel supply and the controller's reset settle first. */
+	if (*(int *)evdata->data == FB_BLANK_UNBLANK)
+		schedule_delayed_work(&tpd_retry_work, msecs_to_jiffies(TPD_RETRY_DELAY_MS));
+	return 0;
+}
+
+static int tpd_retry_probe_set(const char *val, const struct kernel_param *kp)
+{
+	if (!g_tpd_drv && tpd_retry_pdev)
+		schedule_delayed_work(&tpd_retry_work, 0);
+	return 0;
+}
+
+static const struct kernel_param_ops tpd_retry_probe_ops = {
+	.set = tpd_retry_probe_set,
+};
+module_param_cb(retry_probe, &tpd_retry_probe_ops, NULL, 0200);
+MODULE_PARM_DESC(retry_probe, "write anything: try the touch drivers again when none loaded at boot");
+
 /* touch panel probe */
 static int tpd_probe(struct platform_device *pdev)
 {
@@ -677,69 +810,23 @@ static int tpd_probe(struct platform_device *pdev)
 			g_tpd_drv->tpd_local_init();
 			TPD_DMESG("Generic touch panel driver\n");
 		} else {
-			TPD_DMESG("no touch driver is loaded!!\n");
+			TPD_DMESG("no touch driver is loaded!! tried again at each screen on (up to %d times)\n",
+				  TPD_RETRY_MAX);
+			tpd_retry_pdev = pdev;
+			tpd_retry_fb_nb.notifier_call = tpd_retry_fb_callback;
+			if (fb_register_client(&tpd_retry_fb_nb))
+				TPD_DMESG("register retry fb_notifier fail!\n");
 			return 0;
 		}
 	}
-	touch_resume_workqueue = create_singlethread_workqueue("touch_resume");
-	INIT_WORK(&touch_resume_work, touch_resume_workqueue_callback);
-	/* use fb_notifier */
-	tpd_fb_notifier.notifier_call = tpd_fb_notifier_callback;
-	if (fb_register_client(&tpd_fb_notifier))
-		TPD_DMESG("register fb_notifier fail!\n");
-	/* TPD_TYPE_CAPACITIVE handle */
-	if (touch_type == 1) {
-
-		set_bit(ABS_MT_TRACKING_ID, tpd->dev->absbit);
-		set_bit(ABS_MT_TOUCH_MAJOR, tpd->dev->absbit);
-		set_bit(ABS_MT_TOUCH_MINOR, tpd->dev->absbit);
-		set_bit(ABS_MT_POSITION_X, tpd->dev->absbit);
-		set_bit(ABS_MT_POSITION_Y, tpd->dev->absbit);
-		input_set_abs_params(tpd->dev,
-			ABS_MT_POSITION_X, 0, TPD_RES_X, 0, 0);
-		input_set_abs_params(tpd->dev,
-			ABS_MT_POSITION_Y, 0, TPD_RES_Y, 0, 0);
-#if defined(CONFIG_MTK_S3320) || defined(CONFIG_MTK_S3320_47) \
-	|| defined(CONFIG_MTK_S3320_50) || defined(CONFIG_MTK_MIT200) \
-	|| defined(CONFIG_TOUCHSCREEN_SYNAPTICS_S3528) \
-	|| defined(CONFIG_MTK_S7020) \
-	|| defined(CONFIG_TOUCHSCREEN_MTK_SYNAPTICS_3320_50)
-		input_set_abs_params(tpd->dev,
-		ABS_MT_PRESSURE, 0, 255, 0, 0);
-		input_set_abs_params(tpd->dev,
-			ABS_MT_WIDTH_MAJOR, 0, 15, 0, 0);
-		input_set_abs_params(tpd->dev, ABS_MT_WIDTH_MINOR, 0, 15, 0, 0);
-		input_mt_init_slots(tpd->dev, 10, 0);
-#else
-		input_set_abs_params(tpd->dev,
-			ABS_MT_TOUCH_MAJOR, 0, 100, 0, 0);
-		input_set_abs_params(tpd->dev,
-			ABS_MT_TOUCH_MINOR, 0, 100, 0, 0);
-#endif /* CONFIG_MTK_S3320 */
-		TPD_DEBUG("Cap touch panel driver\n");
-	}
-	input_set_abs_params(tpd->dev, ABS_X, 0, TPD_RES_X, 0, 0);
-	input_set_abs_params(tpd->dev, ABS_Y, 0, TPD_RES_Y, 0, 0);
-	input_abs_set_res(tpd->dev, ABS_X, TPD_RES_X);
-	input_abs_set_res(tpd->dev, ABS_Y, TPD_RES_Y);
-	input_set_abs_params(tpd->dev, ABS_PRESSURE, 0, 255, 0, 0);
-	input_set_abs_params(tpd->dev, ABS_MT_TRACKING_ID, 0, 10, 0, 0);
-
-	if (input_register_device(tpd->dev))
-		TPD_DMESG("input_register_device failed.(tpd)\n");
-	else
-		tpd_register_flag = 1;
-	if (g_tpd_drv->tpd_have_button)
-		tpd_button_init();
-
-	if (g_tpd_drv->attrs.num)
-		tpd_create_attributes(&pdev->dev, &g_tpd_drv->attrs);
-
+	tpd_register_input(pdev, touch_type);
 	return 0;
 }
 static int tpd_remove(struct platform_device *pdev)
 {
-	input_unregister_device(tpd->dev);
+	/* LibreHU: not registered when no touch driver loaded (input_unregister_device on it would oops) */
+	if (tpd_register_flag)
+		input_unregister_device(tpd->dev);
 	return 0;
 }
 

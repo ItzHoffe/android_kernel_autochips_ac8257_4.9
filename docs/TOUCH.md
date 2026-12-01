@@ -75,6 +75,20 @@ changent rien sur une unite a GT911.
 demarrage d'un `/init` comme le menu de demarrage. Le noyau stock le cree vers 2,4 s (`input: mtk-tpd as
 /devices/virtual/input/input2` a 2,45 s dans ses journaux) : la defconfig de `LibreHU-main` met 1 s.
 
+## Aucune dalle trouvee au demarrage : nouvel essai
+
+Un demarrage contact coupe trouve la dalle sans alimentation (30/11/2026 : l'unite est repartie juste apres un arret,
+contact coupe ; la puce son n'etait pas alimentee non plus). Chaque pilote rate alors son sondage et le code stock
+n'essaie plus jamais : pas de tactile jusqu'au prochain demarrage (`no touch driver is loaded!!`, pas de `mtk-tpd`).
+Depuis le 01/12/2026, `mtk_tpd.c` essaie de nouveau les pilotes a chaque allumage de l'ecran (1 s apres, le temps que
+l'alimentation de la dalle et le reset du controleur se posent) et a la demande, au plus 20 fois ; il enregistre alors
+le peripherique `mtk-tpd`, qu'Android prend a chaud, sans redemarrage. Demande : ecrire n'importe quoi dans
+`/sys/module/mtk_tpd/parameters/retry_probe` (root ; LibreHU-service le fait a la remise du contact). Le pilote GT9xx
+retire son pilote I2C apres un sondage rate, il peut donc etre reessaye ; les autres gardent le leur et ne font
+qu'ecrire une erreur au second essai. Le nom `mtk-tpd` est remis avant l'enregistrement (le pilote Himax le change en
+`no-use_tpd` quand il est essaye). Journal : `no touch driver at boot: trying the drivers again (n/20)`, puis
+`touch driver <nom> loaded on try n`.
+
 ## Ecran eteint : tactile actif, reset au rallumage
 
 Le stock endort le Goodix a l'extinction de l'ecran (`mtk_tpd.c`, notification `FB_BLANK_POWERDOWN` ->
