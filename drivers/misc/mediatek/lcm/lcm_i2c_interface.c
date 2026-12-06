@@ -50,6 +50,7 @@ static int interface_driver_remove(struct i2c_client *client);
 
 static const struct of_device_id lcm_transfer_ic_of_table[] = {
 	{.compatible = "autochips,lcm_bridge_ic"},
+	{.compatible = "autochips,lcm_transfer_ic"},
 	{},
 };
 
@@ -275,7 +276,12 @@ static int interface_driver_probe(struct i2c_client *client, const struct i2c_de
 	LCM_INTERFACE_INFO("name=%s addr=0x%x\n", client->name, client->addr);
 
 	devnode = client->dev.of_node;
-	if (0 != of_property_read_u32(devnode, "lcm_id", &lcm_id)) {
+	if (of_device_is_compatible(devnode, "autochips,lcm_transfer_ic")) {
+		/* The legacy XYAuto binding describes a single LVDS bridge. */
+		lcm_id = LCM_ID_PRIMARY;
+		if (interface_client_list[lcm_id])
+			return -EBUSY;
+	} else if (of_property_read_u32(devnode, "lcm_id", &lcm_id)) {
 		LCM_INTERFACE_ERROR("get lcm_id fail!\r\n");
 		return -1;
 	}
