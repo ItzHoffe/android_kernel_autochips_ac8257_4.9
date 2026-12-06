@@ -89,7 +89,7 @@ static struct reg_map_addr *get_mapped_reg(unsigned int mapped_tbl_idx)
 		addr = ioremap(reg_addr->phy_addr, reg_addr->size);
 		if (addr == NULL)
 			return NULL;
-		WMT_PLAT_PR_INFO("mapidx=[%d] phy[%x] addr=[%x] sz=[%d]",
+		WMT_PLAT_PR_INFO("mapidx=[%d] phy[%x] addr=[%p] sz=[%d]",
 				mapped_tbl_idx, reg_addr->phy_addr, addr, reg_addr->size);
 		reg_addr->vir_addr = addr;
 	}
@@ -128,7 +128,7 @@ INT32 execute_dump_action(const char *trg_str, const char *dump_prefix, struct c
 
 		reg_addr = get_mapped_reg(dump_item->base_addr);
 		if (reg_addr == NULL) {
-			WMT_PLAT_PR_WARN("[%s] can't get reg_addr [%d]", dump_item->base_addr);
+			WMT_PLAT_PR_WARN("[%s] can't get reg_addr [%u]", __func__, dump_item->base_addr);
 			return -1;
 		}
 
@@ -261,7 +261,7 @@ VOID mtk_wcn_dump_util_init(UINT32 chipid)
 			addr = ioremap(reg_addr->phy_addr, reg_addr->size);
 			if (addr == NULL)
 				return;
-			WMT_PLAT_PR_INFO("mapidx=[%d] phy[%x] addr=[%x] sz=[%d]",
+			WMT_PLAT_PR_INFO("mapidx=[%d] phy[%x] addr=[%p] sz=[%d]",
 				i, reg_addr->phy_addr, addr, reg_addr->size);
 			reg_addr->vir_addr = addr;
 		}
