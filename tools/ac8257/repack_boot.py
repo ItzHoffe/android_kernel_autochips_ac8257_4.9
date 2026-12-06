@@ -83,7 +83,10 @@ def main():
     rd_offset = 0
     if version == 1:
         rd_size, rd_offset, hdr_size = struct.unpack_from("<IQI", stock, 1632)
-        recovery_dtbo = stock[o:o + rd_size]
+        if rd_size:
+            if rd_offset < o or rd_offset + rd_size > len(stock):
+                sys.exit("invalid stock recovery DTBO extent")
+            recovery_dtbo = stock[rd_offset:rd_offset + rd_size]
     _, ramdisk, second = sections
     if a.ramdisk:
         ramdisk = open(a.ramdisk, "rb").read()
@@ -96,9 +99,12 @@ def main():
 
     header = MAGIC + struct.pack("<10I", len(kernel), k_addr, len(ramdisk), r_addr, len(second), s_addr, tags, page, version, os_version)
     header += name + cmdline + digest + extra
+    payload = pad(kernel, page) + pad(ramdisk, page) + pad(second, page)
     if version == 1:
+        # The DTBO follows the newly sized kernel and ramdisk.
+        rd_offset = page + len(payload) if recovery_dtbo else 0
         header += struct.pack("<IQI", len(recovery_dtbo), rd_offset, 1648)
-    out = pad(header, page) + pad(kernel, page) + pad(ramdisk, page) + (pad(second, page) if second else b"")
+    out = pad(header, page) + payload
     if version == 1 and recovery_dtbo:
         out += pad(recovery_dtbo, page)
     size = len(out)
