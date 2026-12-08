@@ -236,6 +236,7 @@ struct jac_mipi_setting_table {
 };
 
 static unsigned int jac_lcm_enabled;
+static bool legacy_single_bridge;
 static unsigned int jac_lcm_type;
 static unsigned int jac_lcd_power_delay;
 static unsigned int jac_mipi_cnt;
@@ -556,6 +557,7 @@ unsigned int get_crc_32(char *buf, unsigned int len)
 
 int lcm_get_gpio_info(struct platform_device *pdev)
 {
+	struct device_node *bridge;
 	int ret;
 
 	LCM_DRIVER_INFO("enter\n");
@@ -598,6 +600,15 @@ int lcm_get_gpio_info(struct platform_device *pdev)
 		power_en_output1 = NULL;
 		LCM_DRIVER_ERROR("Cannot find pinctrl state_power_en_output1!\n");
 		goto error;
+	}
+
+	/* The legacy single-bridge binding uses only reset and panel power. */
+	for_each_compatible_node(bridge, NULL, "autochips,lcm_transfer_ic") {
+		if (of_device_is_available(bridge)) {
+			of_node_put(bridge);
+			legacy_single_bridge = true;
+			return 0;
+		}
 	}
 
 #ifdef BRIDGE_IC_IRQ_ENABLE
@@ -652,8 +663,8 @@ void lcm_gpio_output(int pin, int level)
 	LCM_DRIVER_INFO("lcm_gpio_output pin = %d, level = %d\n", pin, level);
 
 	if ((!pinctrl1) || (!rst_output1) || (!rst_output0) || (!power_en_output1) ||
-		(!power_en_output0) || (!lcm_gowin_bridge_chip_power_en0) ||
-		(!lcm_gowin_bridge_chip_power_en1)) {
+		(!power_en_output0) || (!legacy_single_bridge &&
+		(!lcm_gowin_bridge_chip_power_en0 || !lcm_gowin_bridge_chip_power_en1))) {
 		LCM_DRIVER_ERROR("invalid params!\n");
 
 		return ;
@@ -678,6 +689,8 @@ void lcm_gpio_output(int pin, int level)
 			pinctrl_select_state(pinctrl1, lcm_gowin_bridge_chip_power_en0);
 		}
 	}*/ else if ((GOWIN_BRIDGE_IC_POWER_EN_PIN1 == pin) || (JAC_BRIDGE_POWER_PIN == pin)) {
+		if (legacy_single_bridge)
+			return;
 		if (level) {
 			pinctrl_select_state(pinctrl1, lcm_gowin_bridge_chip_power_en1);
 		} else {
@@ -2374,7 +2387,7 @@ static void lcm_valid_data_start_early(void)
 
 		return;
 	}
-  	if (GAOWIN_BRIDGE_IC != lcm_bridge_ic_detect(LCM_ID_PRIMARY)) {
+	if (legacy_single_bridge || GAOWIN_BRIDGE_IC != lcm_bridge_ic_detect(LCM_ID_PRIMARY)) {
  		if ((INTERFACE_TYPE_LVDS == panel_info.interface_type) && (lvds_init.cnt)) {
  			/*init brige IC*/
 			lcm_gpio_output(LVDS_BRIDGE_IC_RESET_PIN, 0);
@@ -2398,7 +2411,7 @@ static void lcm_valid_data_start_late(void)
 #endif
 	LCM_DRIVER_INFO("enter\n");
 
-	if (GAOWIN_BRIDGE_IC == lcm_bridge_ic_detect(LCM_ID_PRIMARY)) {
+	if (!legacy_single_bridge && GAOWIN_BRIDGE_IC == lcm_bridge_ic_detect(LCM_ID_PRIMARY)) {
 		if ((INTERFACE_TYPE_LVDS == panel_info.interface_type) && (lvds_init.cnt)) {
 		/*init brige IC*/
 
@@ -2419,7 +2432,7 @@ static void lcm_valid_data_start_late(void)
 	}
 
 #ifdef BRIDGE_IC_IRQ_ENABLE
-	if ((!jac_lcm_enabled) && (INTERFACE_TYPE_LVDS == panel_info.interface_type) && (lvds_init.cnt)) {
+	if (!legacy_single_bridge && (!jac_lcm_enabled) && (INTERFACE_TYPE_LVDS == panel_info.interface_type) && (lvds_init.cnt)) {
 		interface_write_byte(LCM_ID_PRIMARY, LVDS_REGFLAG_BRIGE_IC_ADDR, ERROR_STATUS_REG, 0xff);
 		data = 0;
 		interface_read_byte(LCM_ID_PRIMARY, LVDS_REGFLAG_BRIGE_IC_ADDR, ERROR_STATUS_REG, &data);
@@ -2478,7 +2491,7 @@ static void lcm_set_backlight(struct LCM_PARAMS *params)
 		return;
 	}
 #ifdef LVDS_BRIGE_IC_DS90UB941_DS90UB948_ENABLE
-	if (DS90UB941_BRIDGE_IC == lcm_bridge_ic_detect(LCM_ID_PRIMARY)) {
+	if (!legacy_single_bridge && DS90UB941_BRIDGE_IC == lcm_bridge_ic_detect(LCM_ID_PRIMARY)) {
 		if ((1024 == params->primary_width) && (600 == params->primary_height)) {
 			/*remap for multidisplay 1024*600 panel*/
 			g_backlight_remap = g_backlight_remap | 0x1;
@@ -2837,7 +2850,8 @@ exit:
 
 	lcm_set_backlight(params);
 #ifdef BRIDGE_IC_IRQ_ENABLE
-	lcm_init_eint();
+	if (!legacy_single_bridge)
+		lcm_init_eint();
 #endif
 	LCM_DRIVER_INFO("**********dump lcm params**********\n");
 	LCM_DRIVER_INFO("params->physical_width:%d, params->physical_height:%d\n",
