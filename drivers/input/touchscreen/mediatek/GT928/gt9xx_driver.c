@@ -559,6 +559,9 @@ static ssize_t gt91xx_config_write_proc(struct file *file, const char *buffer, s
 	}
     /**********************************************/
 	if (strcmp(mode_str, "switch") == 0) {
+		/* Manual power switching requires both regulator handles. */
+		if (!tpd || IS_ERR_OR_NULL(tpd->reg) || IS_ERR_OR_NULL(tpd->io_reg))
+			return -EOPNOTSUPP;
 		if (mode == 0)	/* turn off */
 			tpd_off();
 		else if (mode == 1)	/* turn on */
