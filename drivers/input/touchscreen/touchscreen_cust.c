@@ -416,9 +416,12 @@ static int init_ts(struct customize_ts_data *ts)
 	struct touuch_data * tsd = NULL;
 	int ret = 0;
 
-    tsd = kmalloc(sizeof(*tsd), GFP_KERNEL);
-    if (!ts)
-        return -ENOMEM;
+	if (!ts)
+		return -EINVAL;
+
+	tsd = kmalloc(sizeof(*tsd), GFP_KERNEL);
+	if (!tsd)
+		return -ENOMEM;
 
 	ts->private_data = tsd;
 

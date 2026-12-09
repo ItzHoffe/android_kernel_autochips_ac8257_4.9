@@ -759,6 +759,12 @@ static int tpd_probe(struct platform_device *pdev)
 #endif
 	}
 
+	/* The GT915 active touch area is independent of the LCD pixel count. */
+	if (IS_ENABLED(CONFIG_YT5760B_GT915_LVDS_720P)) {
+		TPD_RES_X = 1024;
+		TPD_RES_Y = 600;
+	}
+
 	if (2560 == TPD_RES_X)
 		TPD_RES_X = 2048;
 	if (1600 == TPD_RES_Y)

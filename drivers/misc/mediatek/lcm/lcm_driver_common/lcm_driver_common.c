@@ -1086,6 +1086,9 @@ static void check_serializer_link_ready(unsigned char i2c_id)
 	}
 }
 
+/* Factory lcdIs8bits reads byte 15 in reserved MetaZone record 4. */
+static unsigned int xyauto_panel_depth;
+
 static void lvds_push_table(unsigned char i2c_id, struct lvds_setting_info *setting_info)
 {
 	unsigned int i = 0;
@@ -1119,6 +1122,12 @@ static void lvds_push_table(unsigned char i2c_id, struct lvds_setting_info *sett
 		case LVDS_REGFLAG_END_OF_TABLE:
 			break;
 		default:
+			/* Keep the bridge format paired with the DSI pixel stream. */
+			if (IS_ENABLED(CONFIG_YT5760B_GT915_LVDS_720P) &&
+			    i2c_id == LCM_ID_PRIMARY && addr == 0x2d &&
+			    cmd == 0x13 && (data == 0x10 || data == 0) &&
+			    xyauto_panel_depth)
+				data = xyauto_panel_depth == 6 ? 0x00 : 0x10;
 			interface_write_byte(i2c_id, addr, cmd, data);
 		}
 		i++;
@@ -2010,6 +2019,15 @@ int lcm_params_info_init(void)
 	memset(&panel_info, 0, sizeof(panel_info));
 
 	lcm_panel_info_init(&panel_info);
+	if (IS_ENABLED(CONFIG_YT5760B_GT915_LVDS_720P)) {
+		char saved = 0;
+
+		if (!MetaZone_SpecReadReserved(4, &saved, 15, sizeof(saved))) {
+			xyauto_panel_depth = saved == 1 ? 6 : 8;
+			panel_info.bit_format = xyauto_panel_depth == 6 ? BIT_FORMAT_6 : BIT_FORMAT_8;
+			LCM_DRIVER_INFO("XYAuto factory panel depth: %u bits\n", xyauto_panel_depth);
+		}
+	}
 
 	if (INTERFACE_TYPE_MIPI == panel_info.interface_type) {
 		len = get_specific_part_extended_panel_info(&mipi_init_table_text,
@@ -2841,7 +2859,12 @@ static void lcm_get_params(struct LCM_PARAMS *params)
 
 exit:
 	/* as the stock kernel: also without valid LK panel info (CRC failed, no MRF header, init tables failed) */
-	jac_lcm_get_mipi_params_form_MetaZone(params);
+	if (IS_ENABLED(CONFIG_YT5760B_GT915_LVDS_720P) && xyauto_panel_depth) {
+		params->dsi.data_format.format = xyauto_panel_depth == 6 ? LCM_DSI_FORMAT_RGB666 : LCM_DSI_FORMAT_RGB888;
+		params->dsi.PS = xyauto_panel_depth == 6 ? LCM_PACKED_PS_18BIT_RGB666 : LCM_PACKED_PS_24BIT_RGB888;
+	} else {
+		jac_lcm_get_mipi_params_form_MetaZone(params);
+	}
 
 	install_lcm_valid_data_start_early_func(lcm_valid_data_start_early);
 	install_lcm_valid_data_start_late_func(lcm_valid_data_start_late);
@@ -3043,6 +3066,15 @@ static void lcm_suspend(void)
 static void lcm_resume(void)
 {
 	LCM_DRIVER_INFO("enter\n");
+	/* Stock XYAuto replays the LVDS reset and table before lcm_init.
+	 * The display core runs the valid-data hook once more at scanout.
+	 */
+	if (IS_ENABLED(CONFIG_YT5760B_GT915_LVDS_720P) &&
+	    legacy_single_bridge && !jac_lcm_enabled &&
+	    panel_info.interface_type == INTERFACE_TYPE_LVDS && lvds_init.cnt) {
+		lcm_valid_data_start_early();
+		MDELAY(10);
+	}
 	lcm_init();
 	LCM_DRIVER_INFO("leave\n");
 }

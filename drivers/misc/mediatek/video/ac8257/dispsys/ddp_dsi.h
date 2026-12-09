@@ -200,6 +200,10 @@ void DSI_LFR_UPDATE(enum DISP_MODULE_ENUM module, struct cmdqRecStruct *cmdq);
 void DSI_Set_LFR(enum DISP_MODULE_ENUM module, struct cmdqRecStruct *cmdq,
 	unsigned int mode, unsigned int type, unsigned int enable,
 	unsigned int skip_num);
+#ifdef CONFIG_YT5760B_GT915_LVDS_720P
+void yt5760b_dsi_color_test(unsigned int color);
+void yt5760b_wait_for_color_test(void);
+#endif
 enum DSI_STATUS DSI_BIST_Pattern_Test(enum DISP_MODULE_ENUM module,
 	struct cmdqRecStruct *cmdq,	bool enable, unsigned int color);
 int ddp_dsi_start(enum DISP_MODULE_ENUM module, void *cmdq);
