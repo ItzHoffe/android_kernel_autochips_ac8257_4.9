@@ -3658,6 +3658,9 @@ int  fast_disp_composer_thread(void *data)
 	dpmgr_enable_event(pgc->dpmgr_handle, DISP_PATH_EVENT_IF_VSYNC);
 
 	while (1) {
+#ifdef CONFIG_YT5760B_GT915_LVDS_720P
+		yt5760b_wait_for_color_test();
+#endif
 		/*
 		 * Thread releases the CPU while the display is slept, as the ESD and idle threads: there is
 		 * no VSYNC then, so each wait below timed out and logged "wait VSYNC timeout" ten times a

@@ -1178,6 +1178,10 @@ static void process_dbg_opt(const char *opt)
 			return;
 		}
 
+#ifdef CONFIG_YT5760B_GT915_LVDS_720P
+		yt5760b_dsi_color_test(pattern);
+		return;
+#endif
 		if (pattern) {
 			DSI_BIST_Pattern_Test(DISP_MODULE_DSI0, NULL,
 				true, pattern);

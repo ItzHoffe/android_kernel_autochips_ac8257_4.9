@@ -526,6 +526,21 @@ config NORMALKERNEL_PAGES
 	  normal (> 4GB) pages. It makes all drivers have more chances
 	  to allocate >= 4GB physical memory.
 
+config YT5760B_GT915_LVDS_720P
+	bool "XYAuto YT5760B GT915 and 1280x720 LVDS panel"
+	depends on MACH_AC8257
+	help
+	  Select the measured touch range and factory LVDS link selection
+	  for the XYAuto YT5760B 2 GB unit fitted with this panel.
+
+config YT5760B_EXT4_RECOVERY
+	bool "Keep YT5760B recovery ext4-only"
+	depends on MACH_AC8257
+	default n
+	help
+	  Keep the AGO profile from selecting F2FS for the YT5760B
+	  recovery kernel. Other AGO selections remain enabled.
+
 config MTK_ENABLE_AGO
 	bool "Enable/Disable A-Go related feautre"
 	default n
@@ -537,9 +552,9 @@ config MTK_ENABLE_AGO
 	select HZ_300
 	select UID_CPUTIME
 	select SDCARD_FS
-	select F2FS_FS
-	select F2FS_FS_SECURITY
-	select F2FS_FS_ENCRYPTION
+	select F2FS_FS if !YT5760B_EXT4_RECOVERY
+	select F2FS_FS_SECURITY if !YT5760B_EXT4_RECOVERY
+	select F2FS_FS_ENCRYPTION if !YT5760B_EXT4_RECOVERY
 	select DM_ANDROID_VERITY_AT_MOST_ONCE_DEFAULT_ENABLED
 	help
 	  Enable/Disable GMO related feautre

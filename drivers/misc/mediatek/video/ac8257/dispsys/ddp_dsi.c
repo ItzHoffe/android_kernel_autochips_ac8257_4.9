@@ -17,6 +17,8 @@
 #include <linux/time.h>
 #include <linux/string.h>
 #include <linux/mutex.h>
+#include <linux/ratelimit.h>
+#include <linux/workqueue.h>
 #include <linux/sched.h>
 #include <linux/interrupt.h>
 #include <linux/wait.h>
@@ -44,6 +46,7 @@
 
 #include "ddp_clkmgr.h"
 #include "primary_display.h"
+#include "disp_lowpower.h"
 
 #include <asm/arch_timer.h>
 /*****************************************************************************/
@@ -436,11 +439,47 @@ void _dump_dsi_params(struct LCM_DSI_PARAMS *dsi_config)
 	}
 }
 
+#ifdef CONFIG_YT5760B_GT915_LVDS_720P
+static bool color_test_active;
+static DECLARE_WAIT_QUEUE_HEAD(color_test_wait);
+static atomic_t color_test_stop = ATOMIC_INIT(0);
+#endif
+
+static void dsi_report_underrun(enum DISP_MODULE_ENUM module)
+{
+	static unsigned int dsi_underrun_trigger = 1;
+
+	if (disp_helper_get_option(DISP_OPT_DSI_UNDERRUN_AEE) &&
+	    dsi_underrun_trigger == 1) {
+		DDPAEE("%s:buffer underrun,sys_time=%u\n",
+		       ddp_get_module_name(module), (u32)arch_counter_get_cntvct());
+		dsi_underrun_trigger = 0;
+	}
+	DDPERR("%s:buffer underrun\n", ddp_get_module_name(module));
+	primary_display_diagnose();
+}
+
+#ifdef CONFIG_YT5760B_GT915_LVDS_720P
+/* Full display dumps can spend hundreds of milliseconds in serial printk.
+ * Never run them from DSI0 hard IRQ context on the YT5760B.
+ */
+static void color_underrun_report(struct work_struct *work)
+{
+	primary_display_manual_lock();
+	if (primary_get_state() == DISP_ALIVE) {
+		primary_display_idlemgr_kick(__func__, 0);
+		dsi_report_underrun(DISP_MODULE_DSI0);
+	}
+	primary_display_manual_unlock();
+}
+static DECLARE_WORK(color_underrun_work, color_underrun_report);
+static DEFINE_RATELIMIT_STATE(color_underrun_limit, 5 * HZ, 1);
+#endif
+
 static void _DSI_INTERNAL_IRQ_Handler(enum DISP_MODULE_ENUM module,
 	unsigned int param)
 {
 	int i = 0;
-	static unsigned int dsi_underrun_trigger = 1;
 	struct DSI_INT_STATUS_REG status;
 #if 0
 	struct DSI_TXRX_CTRL_REG txrx_ctrl;
@@ -468,19 +507,19 @@ static void _DSI_INTERNAL_IRQ_Handler(enum DISP_MODULE_ENUM module,
 	if (status.SLEEPIN_DONE)
 		_set_condition_and_wake_up(&(_dsi_context[i].sleep_in_done_wq));
 
+	/* Shared IRQ status can include a masked underrun during self-pattern. */
+#ifdef CONFIG_YT5760B_GT915_LVDS_720P
+	if (module == DISP_MODULE_DSI0 && READ_ONCE(color_test_active))
+		status.BUFFER_UNDERRUN_INT_EN = 0;
+#endif
 	if (status.BUFFER_UNDERRUN_INT_EN) {
-		if (disp_helper_get_option(DISP_OPT_DSI_UNDERRUN_AEE)) {
-			if (dsi_underrun_trigger == 1) {
-				DDPAEE("%s:buffer underrun,sys_time=%u\n",
-					ddp_get_module_name(module),
-					(u32)arch_counter_get_cntvct());
-				primary_display_diagnose();
-				dsi_underrun_trigger = 0;
-			}
-		}
-
-		DDPERR("%s:buffer underrun\n", ddp_get_module_name(module));
-		primary_display_diagnose();
+#ifdef CONFIG_YT5760B_GT915_LVDS_720P
+		if (module == DISP_MODULE_DSI0) {
+			if (__ratelimit(&color_underrun_limit))
+				schedule_work(&color_underrun_work);
+		} else
+#endif
+			dsi_report_underrun(module);
 	}
 
 	if (status.INP_UNFINISH_INT_EN)
@@ -743,6 +782,72 @@ static void dsi_wait_not_busy(enum DISP_MODULE_ENUM module,
 	}
 #endif
 }
+
+#ifdef CONFIG_YT5760B_GT915_LVDS_720P
+void yt5760b_wait_for_color_test(void)
+{
+	wait_event(color_test_wait, !READ_ONCE(color_test_active));
+}
+
+/* Called from the debugfs writer in process context. Keep suspend and idle
+ * transitions outside the entire register save/restore window. An off
+ * request must be able to wake the writer without taking the path lock.
+ */
+void yt5760b_dsi_color_test(unsigned int color)
+{
+	struct DSI_REGS *regs = DSI_REG[0];
+	unsigned int saved_control, saved_pattern, underrun_enabled;
+	int generation = atomic_read(&color_test_stop);
+
+	if (!color) {
+		atomic_inc(&color_test_stop);
+		wake_up_all(&color_test_wait);
+		return;
+	}
+
+	primary_display_manual_lock();
+	if (primary_get_state() != DISP_ALIVE ||
+	    generation != atomic_read(&color_test_stop))
+		goto unlock;
+
+	primary_display_idlemgr_kick(__func__, 0);
+	if (!regs || _is_lcm_cmd_mode(DISP_MODULE_DSI0))
+		goto unlock;
+
+	saved_control = INREG32(&regs->DSI_BIST_CON);
+	saved_pattern = INREG32(&regs->DSI_BIST_PATTERN);
+	if (regs->DSI_BIST_CON.SELF_PAT_MODE)
+		goto unlock;
+
+	underrun_enabled = regs->DSI_INTEN.BUFFER_UNDERRUN_INT_EN;
+	WRITE_ONCE(color_test_active, true);
+	DSI_OUTREGBIT(NULL, struct DSI_INT_ENABLE_REG, regs->DSI_INTEN,
+		BUFFER_UNDERRUN_INT_EN, 0);
+	DSI_OUTREG32(NULL, &regs->DSI_BIST_PATTERN, color);
+	DSI_OUTREGBIT(NULL, struct DSI_BIST_CON_REG, regs->DSI_BIST_CON,
+		SELF_PAT_MODE, 1);
+
+	wait_event_interruptible_timeout(color_test_wait,
+		generation != atomic_read(&color_test_stop), msecs_to_jiffies(3000));
+
+	DSI_OUTREG32(NULL, &regs->DSI_BIST_CON, saved_control);
+	DSI_OUTREG32(NULL, &regs->DSI_BIST_PATTERN, saved_pattern);
+	/* Confirm that the primary video path is producing frame events again
+	 * before restoring underrun diagnostics. Bound the wait on failure.
+	 */
+	if (dpmgr_wait_event_timeout(primary_get_dpmgr_handle(),
+			DISP_PATH_EVENT_IF_VSYNC, msecs_to_jiffies(150)) <= 0)
+		pr_warn("YT5760B: no VSYNC after restoring DSI test registers\n");
+	/* INTSTA is write-zero-to-clear. Preserve unrelated pending events. */
+	DSI_OUTREG32(NULL, &regs->DSI_INTSTA, (u32)~BIT(12));
+	WRITE_ONCE(color_test_active, false);
+	DSI_OUTREGBIT(NULL, struct DSI_INT_ENABLE_REG, regs->DSI_INTEN,
+		BUFFER_UNDERRUN_INT_EN, underrun_enabled);
+	wake_up_all(&color_test_wait);
+unlock:
+	primary_display_manual_unlock();
+}
+#endif
 
 enum DSI_STATUS DSI_BIST_Pattern_Test(enum DISP_MODULE_ENUM module,
 	struct cmdqRecStruct *cmdq, bool enable, unsigned int color)

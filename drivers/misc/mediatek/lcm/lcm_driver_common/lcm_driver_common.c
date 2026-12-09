@@ -236,6 +236,7 @@ struct jac_mipi_setting_table {
 };
 
 static unsigned int jac_lcm_enabled;
+static bool legacy_single_bridge;
 static unsigned int jac_lcm_type;
 static unsigned int jac_lcd_power_delay;
 static unsigned int jac_mipi_cnt;
@@ -556,6 +557,7 @@ unsigned int get_crc_32(char *buf, unsigned int len)
 
 int lcm_get_gpio_info(struct platform_device *pdev)
 {
+	struct device_node *bridge;
 	int ret;
 
 	LCM_DRIVER_INFO("enter\n");
@@ -598,6 +600,15 @@ int lcm_get_gpio_info(struct platform_device *pdev)
 		power_en_output1 = NULL;
 		LCM_DRIVER_ERROR("Cannot find pinctrl state_power_en_output1!\n");
 		goto error;
+	}
+
+	/* The legacy single-bridge binding uses only reset and panel power. */
+	for_each_compatible_node(bridge, NULL, "autochips,lcm_transfer_ic") {
+		if (of_device_is_available(bridge)) {
+			of_node_put(bridge);
+			legacy_single_bridge = true;
+			return 0;
+		}
 	}
 
 #ifdef BRIDGE_IC_IRQ_ENABLE
@@ -652,8 +663,8 @@ void lcm_gpio_output(int pin, int level)
 	LCM_DRIVER_INFO("lcm_gpio_output pin = %d, level = %d\n", pin, level);
 
 	if ((!pinctrl1) || (!rst_output1) || (!rst_output0) || (!power_en_output1) ||
-		(!power_en_output0) || (!lcm_gowin_bridge_chip_power_en0) ||
-		(!lcm_gowin_bridge_chip_power_en1)) {
+		(!power_en_output0) || (!legacy_single_bridge &&
+		(!lcm_gowin_bridge_chip_power_en0 || !lcm_gowin_bridge_chip_power_en1))) {
 		LCM_DRIVER_ERROR("invalid params!\n");
 
 		return ;
@@ -678,6 +689,8 @@ void lcm_gpio_output(int pin, int level)
 			pinctrl_select_state(pinctrl1, lcm_gowin_bridge_chip_power_en0);
 		}
 	}*/ else if ((GOWIN_BRIDGE_IC_POWER_EN_PIN1 == pin) || (JAC_BRIDGE_POWER_PIN == pin)) {
+		if (legacy_single_bridge)
+			return;
 		if (level) {
 			pinctrl_select_state(pinctrl1, lcm_gowin_bridge_chip_power_en1);
 		} else {
@@ -1084,6 +1097,9 @@ static void check_serializer_link_ready(unsigned char i2c_id)
 	}
 }
 
+/* Factory lcdIs8bits reads byte 15 in reserved MetaZone record 4. */
+static unsigned int xyauto_panel_depth;
+
 static void lvds_push_table(unsigned char i2c_id, struct lvds_setting_info *setting_info)
 {
 	unsigned int i = 0;
@@ -1117,6 +1133,12 @@ static void lvds_push_table(unsigned char i2c_id, struct lvds_setting_info *sett
 		case LVDS_REGFLAG_END_OF_TABLE:
 			break;
 		default:
+			/* Keep the bridge format paired with the DSI pixel stream. */
+			if (IS_ENABLED(CONFIG_YT5760B_GT915_LVDS_720P) &&
+			    i2c_id == LCM_ID_PRIMARY && addr == 0x2d &&
+			    cmd == 0x13 && (data == 0x10 || data == 0) &&
+			    xyauto_panel_depth)
+				data = xyauto_panel_depth == 6 ? 0x00 : 0x10;
 			interface_write_byte(i2c_id, addr, cmd, data);
 		}
 		i++;
@@ -2008,6 +2030,15 @@ int lcm_params_info_init(void)
 	memset(&panel_info, 0, sizeof(panel_info));
 
 	lcm_panel_info_init(&panel_info);
+	if (IS_ENABLED(CONFIG_YT5760B_GT915_LVDS_720P)) {
+		char saved = 0;
+
+		if (!MetaZone_SpecReadReserved(4, &saved, 15, sizeof(saved))) {
+			xyauto_panel_depth = saved == 1 ? 6 : 8;
+			panel_info.bit_format = xyauto_panel_depth == 6 ? BIT_FORMAT_6 : BIT_FORMAT_8;
+			LCM_DRIVER_INFO("XYAuto factory panel depth: %u bits\n", xyauto_panel_depth);
+		}
+	}
 
 	if (INTERFACE_TYPE_MIPI == panel_info.interface_type) {
 		len = get_specific_part_extended_panel_info(&mipi_init_table_text,
@@ -2385,7 +2416,7 @@ static void lcm_valid_data_start_early(void)
 
 		return;
 	}
-  	if (GAOWIN_BRIDGE_IC != lcm_bridge_ic_detect(LCM_ID_PRIMARY)) {
+	if (legacy_single_bridge || GAOWIN_BRIDGE_IC != lcm_bridge_ic_detect(LCM_ID_PRIMARY)) {
  		if ((INTERFACE_TYPE_LVDS == panel_info.interface_type) && (lvds_init.cnt)) {
  			/*init brige IC*/
 			lcm_gpio_output(LVDS_BRIDGE_IC_RESET_PIN, 0);
@@ -2409,7 +2440,7 @@ static void lcm_valid_data_start_late(void)
 #endif
 	LCM_DRIVER_INFO("enter\n");
 
-	if (GAOWIN_BRIDGE_IC == lcm_bridge_ic_detect(LCM_ID_PRIMARY)) {
+	if (!legacy_single_bridge && GAOWIN_BRIDGE_IC == lcm_bridge_ic_detect(LCM_ID_PRIMARY)) {
 		if ((INTERFACE_TYPE_LVDS == panel_info.interface_type) && (lvds_init.cnt)) {
 		/*init brige IC*/
 
@@ -2430,7 +2461,7 @@ static void lcm_valid_data_start_late(void)
 	}
 
 #ifdef BRIDGE_IC_IRQ_ENABLE
-	if ((!jac_lcm_enabled) && (INTERFACE_TYPE_LVDS == panel_info.interface_type) && (lvds_init.cnt)) {
+	if (!legacy_single_bridge && (!jac_lcm_enabled) && (INTERFACE_TYPE_LVDS == panel_info.interface_type) && (lvds_init.cnt)) {
 		interface_write_byte(LCM_ID_PRIMARY, LVDS_REGFLAG_BRIGE_IC_ADDR, ERROR_STATUS_REG, 0xff);
 		data = 0;
 		interface_read_byte(LCM_ID_PRIMARY, LVDS_REGFLAG_BRIGE_IC_ADDR, ERROR_STATUS_REG, &data);
@@ -2489,7 +2520,7 @@ static void lcm_set_backlight(struct LCM_PARAMS *params)
 		return;
 	}
 #ifdef LVDS_BRIGE_IC_DS90UB941_DS90UB948_ENABLE
-	if (DS90UB941_BRIDGE_IC == lcm_bridge_ic_detect(LCM_ID_PRIMARY)) {
+	if (!legacy_single_bridge && DS90UB941_BRIDGE_IC == lcm_bridge_ic_detect(LCM_ID_PRIMARY)) {
 		if ((1024 == params->primary_width) && (600 == params->primary_height)) {
 			/*remap for multidisplay 1024*600 panel*/
 			g_backlight_remap = g_backlight_remap | 0x1;
@@ -2839,7 +2870,12 @@ static void lcm_get_params(struct LCM_PARAMS *params)
 
 exit:
 	/* as the stock kernel: also without valid LK panel info (CRC failed, no MRF header, init tables failed) */
-	jac_lcm_get_mipi_params_form_MetaZone(params);
+	if (IS_ENABLED(CONFIG_YT5760B_GT915_LVDS_720P) && xyauto_panel_depth) {
+		params->dsi.data_format.format = xyauto_panel_depth == 6 ? LCM_DSI_FORMAT_RGB666 : LCM_DSI_FORMAT_RGB888;
+		params->dsi.PS = xyauto_panel_depth == 6 ? LCM_PACKED_PS_18BIT_RGB666 : LCM_PACKED_PS_24BIT_RGB888;
+	} else {
+		jac_lcm_get_mipi_params_form_MetaZone(params);
+	}
 
 	install_lcm_valid_data_start_early_func(lcm_valid_data_start_early);
 	install_lcm_valid_data_start_late_func(lcm_valid_data_start_late);
@@ -2848,7 +2884,8 @@ exit:
 
 	lcm_set_backlight(params);
 #ifdef BRIDGE_IC_IRQ_ENABLE
-	lcm_init_eint();
+	if (!legacy_single_bridge)
+		lcm_init_eint();
 #endif
 	LCM_DRIVER_INFO("**********dump lcm params**********\n");
 	LCM_DRIVER_INFO("params->physical_width:%d, params->physical_height:%d\n",
@@ -3040,6 +3077,15 @@ static void lcm_suspend(void)
 static void lcm_resume(void)
 {
 	LCM_DRIVER_INFO("enter\n");
+	/* Stock XYAuto replays the LVDS reset and table before lcm_init.
+	 * The display core runs the valid-data hook once more at scanout.
+	 */
+	if (IS_ENABLED(CONFIG_YT5760B_GT915_LVDS_720P) &&
+	    legacy_single_bridge && !jac_lcm_enabled &&
+	    panel_info.interface_type == INTERFACE_TYPE_LVDS && lvds_init.cnt) {
+		lcm_valid_data_start_early();
+		MDELAY(10);
+	}
 	lcm_init();
 	LCM_DRIVER_INFO("leave\n");
 }

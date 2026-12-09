@@ -559,6 +559,9 @@ static ssize_t gt91xx_config_write_proc(struct file *file, const char *buffer, s
 	}
     /**********************************************/
 	if (strcmp(mode_str, "switch") == 0) {
+		/* Manual power switching requires both regulator handles. */
+		if (!tpd || IS_ERR_OR_NULL(tpd->reg) || IS_ERR_OR_NULL(tpd->io_reg))
+			return -EOPNOTSUPP;
 		if (mode == 0)	/* turn off */
 			tpd_off();
 		else if (mode == 1)	/* turn on */
@@ -1156,51 +1159,32 @@ static const struct file_operations gt_upgrade_proc_fops = {
 
 
 
-static int tpd_irq_registration(void)
+static int tpd_irq_registration(struct i2c_client *client)
 {
-	struct device_node *node = NULL;
-	int ret = 0;
-	u32 ints[2] = { 0, 0 };
+	struct device_node *node;
+	u32 debounce[2];
+	int ret;
 
-	TPD_DEBUG("Device Tree Tpd_irq_registration!");
+	node = of_find_matching_node(NULL, touch_of_match);
+	if (!node)
+		return -ENODEV;
 
-	//node = of_find_compatible_node(NULL, NULL, "mediatek,cap_touch");
-	node = of_find_matching_node(node, touch_of_match);
+	if (!of_property_read_u32_array(node, "debounce", debounce, ARRAY_SIZE(debounce)))
+		gpio_set_debounce(debounce[0], debounce[1]);
 
-	if (node) {
-		of_property_read_u32_array(node, "debounce", ints, ARRAY_SIZE(ints));
-		GTP_DEBUG("debounce = %d %d\n", ints[0],ints[1]);
+	touch_irq = irq_of_parse_and_map(node, 0);
+	of_node_put(node);
+	if (!touch_irq)
+		return -EINVAL;
 
-		gpio_set_debounce(ints[0], ints[1]);
-		//gpio_set_debounce(29, 0);
-
-		/*touch_irq = gpio_to_irq(tpd_int_gpio_number);*/
-		touch_irq = irq_of_parse_and_map(node, 0);//40
-		if (!int_type) {/* EINTF_TRIGGER */
-
-            GTP_DEBUG("int_type=  %d\n", int_type);
-			ret =
-			    request_irq(touch_irq, tpd_interrupt_handler, IRQF_TRIGGER_RISING,
-					TPD_DEVICE, NULL);
-			gtp_eint_trigger_type = IRQF_TRIGGER_RISING;
-			if (ret > 0)
-				GTP_ERROR("tpd request_irq IRQ LINE NOT AVAILABLE!.");
-		} else {
-            GTP_DEBUG("###int_type=  %d\n", int_type);
-			ret =
-			    request_irq(touch_irq, tpd_interrupt_handler,
-					IRQF_TRIGGER_FALLING, TPD_DEVICE, NULL);
-			gtp_eint_trigger_type = IRQF_TRIGGER_FALLING;
-			if (ret > 0)
-				GTP_ERROR("tpd request_irq IRQ LINE NOT AVAILABLE!.");
-		}
-
-	} else {
-		TPD_DMESG("tpd request_irq can not find touch eint device node!.");
-	}
-
+	gtp_eint_trigger_type = int_type ? IRQF_TRIGGER_FALLING : IRQF_TRIGGER_RISING;
+	ret = devm_request_irq(&client->dev, touch_irq, tpd_interrupt_handler,
+			       gtp_eint_trigger_type, TPD_DEVICE, NULL);
+	if (ret)
+		dev_err(&client->dev, "failed to request touch IRQ %d: %d\n", touch_irq, ret);
 	return ret;
 }
+
 #if 0
 
 static int ti_write(struct i2c_client *client,char addr, char *buf, int len)
@@ -1386,6 +1370,10 @@ static s32 tpd_i2c_probe(struct i2c_client *client, const struct i2c_device_id *
 		goto out;
 	}
 	GTP_DEBUG("gtp_init_panel success");
+	ret = tpd_irq_registration(client);
+	if (ret)
+		return ret;
+
 	/* Create proc file system */
 	gt91xx_config_proc =
 	    proc_create(GT91XX_CONFIG_PROC_FILE, 0660, NULL, &gt_upgrade_proc_fops);
@@ -1412,8 +1400,6 @@ static s32 tpd_i2c_probe(struct i2c_client *client, const struct i2c_device_id *
 
 #endif
 
-	tpd_irq_registration();
-	//enable_irq(touch_irq);
 #ifdef TPD_PROXIMITY
 	/* obj_ps.self = cm3623_obj; */
 	obj_ps.polling = 0;	/* 0--interrupt mode;1--polling mode; */
