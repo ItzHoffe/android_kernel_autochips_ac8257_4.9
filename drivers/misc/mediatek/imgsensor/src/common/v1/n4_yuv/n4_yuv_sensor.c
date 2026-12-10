@@ -3008,23 +3008,22 @@ static void n4_common_settings(void)
 
 static UINT32 n4_getsensorid(uint32_t *sensorId)
 {
-	int retry = 3;
-	do {
-		n4_write_cmos_sensor(0xff,0x00);
-		*sensorId = ((n4_read_cmos_sensor(0xf4) << 8) | n4_read_cmos_sensor(0xf5));
-		LOG_INF("N4_GetSensorID: sensor id = 0x%x\n", *sensorId);
-		if (*sensorId == SENSOR_ID)
-			break;
-		retry--;
-	} while (retry > 0);
+	u8 high_reg = 0xf4, low_reg = 0xf5;
+	u8 high, low;
+	int retry;
 
-	if (*sensorId != SENSOR_ID)
-	{
-		*sensorId = 0xFFFFFFFF;
-		return ERROR_SENSOR_CONNECT_FAIL;
+	*sensorId = 0xffffffff;
+	for (retry = 0; retry < 3; retry++) {
+		if (n4_write_cmos_sensor(0xff, 0x00) ||
+		    iReadRegI2C(&high_reg, 1, &high, 1, n4_i2c_write_id) ||
+		    iReadRegI2C(&low_reg, 1, &low, 1, n4_i2c_write_id))
+			continue;
+		if (((high << 8) | low) == SENSOR_ID) {
+			*sensorId = SENSOR_ID;
+			return ERROR_NONE;
+		}
 	}
-
-	return ERROR_NONE;
+	return ERROR_SENSOR_CONNECT_FAIL;
 }
 
 static UINT32 n4_preview(MSDK_SENSOR_EXPOSURE_WINDOW_STRUCT *image_window,
@@ -3887,8 +3886,7 @@ UINT32 n4_featurecontrol(MSDK_SENSOR_FEATURE_ENUM FeatureId,
 			*pFeatureParaLen = 4;
 			break;
 		case SENSOR_FEATURE_CHECK_SENSOR_ID:
-			n4_getsensorid(pFeatureData32);
-			break;
+			return n4_getsensorid(pFeatureData32);
 		case SENSOR_FEATURE_GET_DELAY_INFO:
 			break;
 		case SENSOR_FEATURE_GET_PIXEL_RATE:
