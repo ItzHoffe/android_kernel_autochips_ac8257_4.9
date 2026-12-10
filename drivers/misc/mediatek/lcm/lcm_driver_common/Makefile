@@ -21,3 +21,4 @@ obj-y += lcm_driver_common.o
 
 ccflags-$(CONFIG_MTK_LCM) += -I$(srctree)/drivers/misc/mediatek/lcm/inc
 
+obj-$(CONFIG_YT5760B_GT915_LVDS_720P) += yt5760b_mygpio.o

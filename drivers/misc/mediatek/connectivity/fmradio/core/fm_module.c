@@ -11,6 +11,7 @@
  * GNU General Public License for more details.
  */
 
+#include <linux/compat.h>
 #include <linux/kernel.h>
 #include <linux/init.h>
 #include <linux/module.h>
@@ -107,37 +108,40 @@ static const struct file_operations fm_proc_ops = {
 
 #ifdef CONFIG_COMPAT
 
-#define IOCTL_NR(x) (x & 0xff)
-
 static long fm_ops_compat_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 {
-	long ret;
-
-	WCN_DBG(FM_NTC | MAIN, "COMPAT %s---pid(%d)---cmd(0x%08x)---arg(0x%08x)\n", current->comm,
-		current->pid, cmd, (unsigned int) arg);
-
-	if (!filp->f_op || !filp->f_op->unlocked_ioctl)
-		return -ENOTTY;
 	switch (cmd) {
-	case COMPAT_FM_IOCTL_GET_AUDIO_INFO: {
-		ret = filp->f_op->unlocked_ioctl(filp, FM_IOCTL_GET_AUDIO_INFO, arg);
+	case FM_IOCTL_DUMP_REG:
+	case FM_IOCTL_PRE_SEARCH:
+	case FM_IOCTL_RESTORE_SEARCH:
+	case FM_IOCTL_SETMONOSTERO:
+	case FM_IOCTL_FM_SET_STATUS:
+	case FM_IOCTL_FM_GET_STATUS:
 		break;
-		}
 	default:
-		/* LibreHU: these ioctls are declared with an int32_t, not a pointer; the size field of a 32-bit command
-		 * rewritten below would be a pointer's, unknown to the 64-bit switch: give them their own command. */
-		if ((cmd & 0xFF) == IOCTL_NR(FM_IOCTL_PRE_SEARCH))
-			ret = filp->f_op->unlocked_ioctl(filp, FM_IOCTL_PRE_SEARCH, arg);
-		else if ((cmd & 0xFF) == IOCTL_NR(FM_IOCTL_RESTORE_SEARCH))
-			ret = filp->f_op->unlocked_ioctl(filp, FM_IOCTL_RESTORE_SEARCH, arg);
-		else if ((cmd & 0xFF) == IOCTL_NR(FM_IOCTL_SETMONOSTERO))
-			ret = filp->f_op->unlocked_ioctl(filp, FM_IOCTL_SETMONOSTERO, arg);
-		else
-			ret = filp->f_op->unlocked_ioctl(filp, ((cmd & 0xFF) | (FM_IOCTL_POWERUP & 0xFFFFFF00)), arg);
-		break;
+		if (_IOC_TYPE(cmd) != FM_IOC_MAGIC ||
+		    _IOC_DIR(cmd) != (_IOC_READ | _IOC_WRITE) ||
+		    _IOC_SIZE(cmd) != sizeof(compat_uptr_t))
+			return -ENOTTY;
+		cmd = _IOC(_IOC_DIR(cmd), FM_IOC_MAGIC, _IOC_NR(cmd), sizeof(void *));
 	}
-	return ret;
+	return fm_ops_ioctl(filp, cmd, (unsigned long)compat_ptr(arg));
 }
+
+struct fm_cqi_req32 {
+	u16 ch_num;
+	s32 buf_size;
+	compat_uptr_t cqi_buf;
+};
+
+/* The XYAuto ARM32 driver reads an eleven-word RTC record. */
+struct fm_rtc32 {
+	s32 err, retry, age_threshold, drift_threshold;
+	s32 threshold_sec, threshold_nsec;
+	s32 age, drift;
+	s32 timestamp_sec, timestamp_nsec;
+	s32 flag;
+};
 #endif
 
 static long fm_ops_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
@@ -324,6 +328,19 @@ static long fm_ops_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 
 			WCN_DBG(FM_INF | MAIN, "FM_IOCTL_CQI_GET\n");
 
+#ifdef CONFIG_COMPAT
+			if (in_compat_syscall()) {
+				struct fm_cqi_req32 req;
+
+				if (copy_from_user(&req, compat_ptr(arg), sizeof(req))) {
+					ret = -EFAULT;
+					goto out;
+				}
+				cqi_req.ch_num = req.ch_num;
+				cqi_req.buf_size = req.buf_size;
+				cqi_req.cqi_buf = compat_ptr(req.cqi_buf);
+			} else
+#endif
 			if (copy_from_user(&cqi_req, (void *)arg, sizeof(struct fm_cqi_req))) {
 				WCN_DBG(FM_ALT | MAIN, "copy_from_user failed\n");
 				ret = -EFAULT;
@@ -1019,6 +1036,28 @@ static long fm_ops_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 				ret = -EFAULT;
 				goto out;
 			}
+#ifdef CONFIG_COMPAT
+			if (in_compat_syscall()) {
+				struct fm_rtc32 old;
+
+				BUILD_BUG_ON(sizeof(old) != 44);
+				if (copy_from_user(&old, compat_ptr(arg), sizeof(old))) {
+					ret = -EFAULT;
+					goto out;
+				}
+				rtc_info.err = old.err;
+				rtc_info.retryCnt = old.retry;
+				rtc_info.ageThd = old.age_threshold;
+				rtc_info.driftThd = old.drift_threshold;
+				rtc_info.tvThd.tv_sec = old.threshold_sec;
+				rtc_info.tvThd.tv_nsec = old.threshold_nsec;
+				rtc_info.age = old.age;
+				rtc_info.drift = old.drift;
+				rtc_info.tv.tv_sec = old.timestamp_sec;
+				rtc_info.tv.tv_nsec = old.timestamp_nsec;
+				rtc_info.flag = old.flag;
+			} else
+#endif
 			if (copy_from_user(&rtc_info, (void *)arg, sizeof(struct fm_gps_rtc_info))) {
 				WCN_DBG(FM_ERR | MAIN, "copy_from_user error\n");
 				ret = -EFAULT;

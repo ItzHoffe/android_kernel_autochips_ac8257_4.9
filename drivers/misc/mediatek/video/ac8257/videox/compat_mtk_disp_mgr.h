@@ -83,6 +83,9 @@ struct compat_disp_input_config {
 	u8 identity;
 	u8 connected_type;
 	u8 ext_sel_layer;
+#ifdef CONFIG_YT5760B_GT915_LVDS_720P
+	compat_int_t layer_flip;
+#endif
 };
 
 struct compat_disp_ccorr_config {

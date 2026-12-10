@@ -1273,13 +1273,13 @@ int disp_mgr_get_session_info(struct disp_session_info *info)
 }
 
 
-int _ioctl_get_info(unsigned long arg)
+static int get_session_info_sized(unsigned long arg, size_t size)
 {
 	int ret = 0;
 	void __user *argp = (void __user *)arg;
-	struct disp_session_info info;
+	struct disp_session_info info = { 0 };
 
-	if (copy_from_user(&info, argp, sizeof(info))) {
+	if (copy_from_user(&info, argp, size)) {
 		DISPERR("[FB]: copy_from_user failed! line:%d\n",
 			__LINE__);
 		return -EFAULT;
@@ -1287,13 +1287,18 @@ int _ioctl_get_info(unsigned long arg)
 
 	ret = disp_mgr_get_session_info(&info);
 
-	if (copy_to_user(argp, &info, sizeof(info))) {
+	if (copy_to_user(argp, &info, size)) {
 		DISPERR("[FB]: copy_to_user failed! line:%d\n",
 			__LINE__);
 		ret = -EFAULT;
 	}
 
 	return ret;
+}
+
+int _ioctl_get_info(unsigned long arg)
+{
+	return get_session_info_sized(arg, sizeof(struct disp_session_info));
 }
 #ifdef CONFIG_ATC_AOSP_ENHANCEMENT
 /*
@@ -1939,6 +1944,13 @@ static long mtk_disp_mgr_compat_ioctl(struct file *file, unsigned int cmd,
 	{
 		return _compat_ioctl_wait_vsync(file, arg);
 	}
+	/* XYAuto's 32-bit HWC uses the session-info prefix through is_updateFPS_stable. */
+#ifdef CONFIG_YT5760B_GT915_LVDS_720P
+	case _IOC(_IOC_WRITE, 'O', 208, 84):
+		BUILD_BUG_ON(offsetof(struct disp_session_info, android_cfg) != 84);
+		return get_session_info_sized((unsigned long)compat_ptr(arg),
+					      offsetof(struct disp_session_info, android_cfg));
+#endif
 	case COMPAT_DISP_IOCTL_GET_SESSION_INFO:
 	{
 		return _compat_ioctl_get_info(file, arg);

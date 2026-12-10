@@ -22,6 +22,12 @@
 #include <asm/pgtable.h>
 #include <asm/sections.h>
 
+#ifdef CONFIG_YT5760B_ARM64_BOOT_STAGES
+extern void yt5760b_record_c_stage(unsigned int stage);
+#else
+static inline void yt5760b_record_c_stage(unsigned int stage) {}
+#endif
+
 u64 __ro_after_init module_alloc_base;
 u16 __initdata memstart_offset_seed;
 
@@ -31,16 +37,21 @@ static __init u64 get_kaslr_seed(void *fdt)
 	fdt64_t *prop;
 	u64 ret;
 
+	yt5760b_record_c_stage(10);
 	node = fdt_path_offset(fdt, "/chosen");
+	yt5760b_record_c_stage(11);
 	if (node < 0)
 		return 0;
 
 	prop = fdt_getprop_w(fdt, node, "kaslr-seed", &len);
+	yt5760b_record_c_stage(12);
 	if (!prop || len != sizeof(u64))
 		return 0;
 
+	yt5760b_record_c_stage(13);
 	ret = fdt64_to_cpu(*prop);
 	*prop = 0;
+	yt5760b_record_c_stage(14);
 	return ret;
 }
 
@@ -84,7 +95,9 @@ u64 __init kaslr_early_init(u64 dt_phys)
 	 * Set a reasonable default for module_alloc_base in case
 	 * we end up running with module randomization disabled.
 	 */
+	yt5760b_record_c_stage(3);
 	module_alloc_base = (u64)_etext - MODULES_VSIZE;
+	yt5760b_record_c_stage(4);
 	__flush_dcache_area(&module_alloc_base, sizeof(module_alloc_base));
 
 	/*
@@ -92,26 +105,40 @@ u64 __init kaslr_early_init(u64 dt_phys)
 	 * and proceed with KASLR disabled. We will make another
 	 * attempt at mapping the FDT in setup_machine()
 	 */
+	yt5760b_record_c_stage(5);
 	early_fixmap_init();
+	yt5760b_record_c_stage(6);
 	fdt = fixmap_remap_fdt(dt_phys, &size, PAGE_KERNEL);
-	if (!fdt)
+	yt5760b_record_c_stage(7);
+	if (!fdt) {
+		yt5760b_record_c_stage(8);
 		return 0;
+	}
 
 	/*
 	 * Retrieve (and wipe) the seed from the FDT
 	 */
+	yt5760b_record_c_stage(9);
 	seed = get_kaslr_seed(fdt);
-	if (!seed)
+	yt5760b_record_c_stage(15);
+	if (!seed) {
+		yt5760b_record_c_stage(16);
 		return 0;
+	}
 
 	/*
 	 * Check if 'nokaslr' appears on the command line, and
 	 * return 0 if that is the case.
 	 */
+	yt5760b_record_c_stage(17);
 	cmdline = kaslr_get_cmdline(fdt);
+	yt5760b_record_c_stage(18);
 	str = strstr(cmdline, "nokaslr");
-	if (str == cmdline || (str > cmdline && *(str - 1) == ' '))
+	yt5760b_record_c_stage(19);
+	if (str == cmdline || (str > cmdline && *(str - 1) == ' ')) {
+		yt5760b_record_c_stage(20);
 		return 0;
+	}
 
 	/*
 	 * OK, so we are proceeding with KASLR enabled. Calculate a suitable
@@ -123,12 +150,14 @@ u64 __init kaslr_early_init(u64 dt_phys)
 	 * let's always round to 2 MB so we don't interfere with the ability to
 	 * map using contiguous PTEs
 	 */
+	yt5760b_record_c_stage(21);
 	mask = ((1UL << (VA_BITS - 2)) - 1) & ~(SZ_2M - 1);
 	offset = BIT(VA_BITS - 3) + (seed & mask);
 
 	/* use the top 16 bits to randomize the linear region */
 	memstart_offset_seed = seed >> 48;
 
+	yt5760b_record_c_stage(22);
 	if (IS_ENABLED(CONFIG_KASAN))
 		/*
 		 * KASAN does not expect the module region to intersect the
@@ -165,11 +194,14 @@ u64 __init kaslr_early_init(u64 dt_phys)
 	}
 
 	/* use the lower 21 bits to randomize the base of the module region */
+	yt5760b_record_c_stage(23);
 	module_alloc_base += (module_range * (seed & ((1 << 21) - 1))) >> 21;
 	module_alloc_base &= PAGE_MASK;
 
 	__flush_dcache_area(&module_alloc_base, sizeof(module_alloc_base));
+	yt5760b_record_c_stage(24);
 	__flush_dcache_area(&memstart_offset_seed, sizeof(memstart_offset_seed));
 
+	yt5760b_record_c_stage(25);
 	return offset;
 }

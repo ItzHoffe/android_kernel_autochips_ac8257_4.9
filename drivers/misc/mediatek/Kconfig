@@ -533,6 +533,13 @@ config YT5760B_GT915_LVDS_720P
 	  Select the measured touch range and factory LVDS link selection
 	  for the XYAuto YT5760B 2 GB unit fitted with this panel.
 
+config YT5760B_ARM64_BOOT_STAGES
+	bool "YT5760B ARM64 early boot stage records"
+	depends on YT5760B_GT915_LVDS_720P && ARM64_4K_PAGES && ARM64_VA_BITS_39 && PSTORE_RAM=y
+	help
+	  Diagnostic recovery only. Record primary CPU boot milestones in empty
+	  ramoops dump slots 16 through 40 on the XYAuto 2 GB board.
+
 config YT5760B_EXT4_RECOVERY
 	bool "Keep YT5760B recovery ext4-only"
 	depends on MACH_AC8257

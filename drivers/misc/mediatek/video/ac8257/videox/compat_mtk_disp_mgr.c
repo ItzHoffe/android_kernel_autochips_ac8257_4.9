@@ -128,11 +128,11 @@ static int compat_get_disp_output_config(
 	compat_uptr_t p;
 	int err = 0;
 
-	err |= get_user(p, (unsigned long *)&(data32->va));
-	err |= put_user(p, (unsigned long *)&(data->va));
+	err |= get_user(p, &data32->va);
+	err |= put_user(compat_ptr(p), &data->va);
 
-	err |= get_user(p, (unsigned long *)&(data32->pa));
-	err |= put_user(p, (unsigned long *)&(data->pa));
+	err |= get_user(p, &data32->pa);
+	err |= put_user(compat_ptr(p), &data->pa);
 
 	err |= get_user(u, &(data32->fmt));
 	err |= put_user(u, &(data->fmt));
@@ -167,8 +167,7 @@ static int compat_get_disp_output_config(
 	err |= get_user(i, &(data32->src_fence_fd));
 	err |= put_user(i, &(data->src_fence_fd));
 
-	err |= get_user(p, &(data32->src_fence_struct));
-	err |= put_user(compat_ptr(p), &(data->src_fence_struct));
+	err |= put_user(NULL, &data->src_fence_struct);
 
 	err |= get_user(u, &(data32->frm_sequence));
 	err |= put_user(u, &(data->frm_sequence));
@@ -247,11 +246,11 @@ static int compat_get_disp_input_config(
 	uint8_t c;
 	int err = 0;
 
-	err |= get_user(p, (unsigned long *)&(data32->src_base_addr));
-	err |= put_user(p, (unsigned long *)&(data->src_base_addr));
+	err |= get_user(p, &data32->src_base_addr);
+	err |= put_user(compat_ptr(p), &data->src_base_addr);
 
-	err |= get_user(p, (unsigned long *)&(data32->src_phy_addr));
-	err |= put_user(p, (unsigned long *)&(data->src_phy_addr));
+	err |= get_user(p, &data32->src_phy_addr);
+	err |= put_user(compat_ptr(p), &data->src_phy_addr);
 
 	err |= get_user(u, &(data32->buffer_source));
 	err |= put_user(u, &(data->buffer_source));
@@ -286,8 +285,7 @@ static int compat_get_disp_input_config(
 	err |= get_user(i, &(data32->src_fence_fd));
 	err |= put_user(i, &(data->src_fence_fd));
 
-	err |= get_user(p, (unsigned long *)&(data32->src_fence_struct));
-	err |= put_user(p, (unsigned long *)&(data->src_fence_struct));
+	err |= put_user(NULL, &data->src_fence_struct);
 
 	err |= get_user(u, &(data32->src_color_key));
 	err |= put_user(u, &(data->src_color_key));
@@ -298,8 +296,8 @@ static int compat_get_disp_input_config(
 	err |= get_user(u, &(data32->dim_color));
 	err |= put_user(u, &(data->dim_color));
 
-	err |= get_user(p, (unsigned long *)&(data32->dirty_roi_addr));
-	err |= put_user(p, (unsigned long *)&(data->dirty_roi_addr));
+	err |= get_user(p, &data32->dirty_roi_addr);
+	err |= put_user(compat_ptr(p), &data->dirty_roi_addr);
 
 	err |= get_user(s, &(data32->dirty_roi_num));
 	err |= put_user(s, &(data->dirty_roi_num));
@@ -364,6 +362,10 @@ static int compat_get_disp_input_config(
 	err |= get_user(c, &(data32->ext_sel_layer));
 	err |= put_user(c, &(data->ext_sel_layer));
 
+#ifdef CONFIG_YT5760B_GT915_LVDS_720P
+	err |= get_user(i, &data32->layer_flip);
+	err |= put_user(i, &data->layer_flip);
+#endif
 	return err;
 }
 
@@ -862,6 +864,15 @@ static int compat_get_disp_frame_cfg(
 	int err;
 	int j;
 
+	/* Verified against the shipped 32-bit XYAuto hardware composer. */
+#ifdef CONFIG_YT5760B_GT915_LVDS_720P
+	BUILD_BUG_ON(sizeof(struct compat_disp_input_config) != 0x6c);
+	BUILD_BUG_ON(offsetof(struct compat_disp_input_config, next_buff_idx) != 0x2c);
+	BUILD_BUG_ON(offsetof(struct compat_disp_frame_cfg_t, overlap_layer_num) != 0x51c);
+	BUILD_BUG_ON(offsetof(struct compat_disp_frame_cfg_t, present_fence_idx) != 0x5d4);
+	BUILD_BUG_ON(COMPAT_DISP_IOCTL_SET_INPUT_BUFFER != 0x45644fceU);
+	BUILD_BUG_ON(COMPAT_DISP_IOCTL_FRAME_CONFIG != 0x40404fddU);
+#endif
 	err = get_user(u, &(data32->setter));
 	err |= put_user(u, &(data->setter));
 
@@ -899,6 +910,8 @@ static int compat_get_disp_frame_cfg(
 
 	err |= get_user(u, &(data32->prev_present_fence_fd));
 	err |= put_user(u, &(data->prev_present_fence_fd));
+
+	err |= put_user(NULL, &data->prev_present_fence_struct);
 
 	err |= get_user(u, &(data32->tigger_mode));
 	err |= put_user(u, &(data->tigger_mode));
