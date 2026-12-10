@@ -496,6 +496,16 @@ static struct snd_soc_dai_link mt_soc_dai_common[] = {
 		.codec_dai_name = MT_SOC_CODEC_VOICE_MD2DAI_NAME,
 		.codec_name = MT_SOC_CODEC_NAME,
 	},
+#ifdef CONFIG_YT5760B_ADAU1701_AUDIO
+	{
+		.name = "DEEP_BUFFER_DL_OUTPUT",
+		.stream_name = MT_SOC_DEEP_BUFFER_DL_STREAM_NAME,
+		.cpu_dai_name = "snd-soc-dummy-dai",
+		.platform_name = MT_SOC_DEEP_BUFFER_DL_PCM,
+		.codec_dai_name = MT_SOC_CODEC_DEEPBUFFER_TX_DAI_NAME,
+		.codec_name = MT_SOC_CODEC_NAME,
+	},
+#endif
 };
 
 static struct snd_soc_dai_link mt_soc_exthp_dai[] = {

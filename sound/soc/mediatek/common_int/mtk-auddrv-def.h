@@ -51,7 +51,12 @@
 #define PMIC_DAC (1 << 4) //output
 #define PMIC_ADC (1 << 5) //intput
 
-#define MCLKFS 128 //128 / 256
+#ifdef CONFIG_YT5760B_GT915_LVDS_720P
+/* YT5760B stock I2S master-clock ratio at 48 kHz. */
+#define MCLKFS 256
+#else
+#define MCLKFS 128
+#endif
 #define I2S_BCLK_ALWAYS_ON	(I2S0|I2S1)	//0 //(I2S0|I2S1|I2S2|I2S3)
 #define I2S_LOW_JITTER_ON	(I2S0|I2S1|I2S2|I2S3)	//default all I2S enable low jitter
 

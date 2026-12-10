@@ -3473,7 +3473,7 @@ static void Ext_Speaker_Amp_Change(bool enable)
 #endif
 #endif
 	pr_debug("%s(), enable %d\n", __func__, enable);
-#ifndef CONFIG_ATC_AOSP_ENHANCEMENT //ac8257 use tda7729 or custom DSP, no need setup extamp here
+#if !defined(CONFIG_ATC_AOSP_ENHANCEMENT) || defined(CONFIG_YT5760B_ADAU1701_AUDIO)
 	#define SPK_WARM_UP_TIME        (25)	/* unit is ms */
 	if (enable) {
 		AudDrv_GPIO_EXTAMP_Select(false, 3);

@@ -1332,3 +1332,10 @@ config SND_SOC_RT5509
 	select RT_REGMAP
 
 endmenu
+
+config YT5760B_ADAU1701_AUDIO
+	bool "XYAuto YT5760B ADAU1701 and external speaker amplifier"
+	depends on YT5760B_GT915_LVDS_720P
+	help
+	  Select the stock XYAuto external amplifier sequence and omit the
+	  generic AC8257 TDA7729 mixer on boards fitted with the ADAU1701.

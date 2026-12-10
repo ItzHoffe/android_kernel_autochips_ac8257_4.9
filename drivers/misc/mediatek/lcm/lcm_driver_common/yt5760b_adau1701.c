@@ -19,19 +19,27 @@ static struct i2c_client *dsp;
 static struct pinctrl *pins;
 static int amp;
 static u32 gain;
-static bool have_gain, muted, ready;
+static bool have_gain, muted, ready, reload_failed;
 static unsigned int route;
 static const struct firmware *profile;
 
+static const char *probe_step;
+static unsigned int last_reg;
+static char probe_report[96] = "probe not entered";
+module_param_string(probe_result, probe_report, sizeof(probe_report), 0444);
+
 static int send_packet(const u8 *data, size_t size)
 {
-	int ret = i2c_master_send(dsp, data, size);
+	int ret;
+	last_reg = get_unaligned_be16(data);
+	ret = i2c_master_send(dsp, data, size);
 	return ret == size ? 0 : (ret < 0 ? ret : -EIO);
 }
 
 static int select_pin(const char *name)
 {
 	struct pinctrl_state *s = pinctrl_lookup_state(pins, name);
+	probe_step = name;
 	return IS_ERR(s) ? PTR_ERR(s) : pinctrl_select_state(pins, s);
 }
 
@@ -81,11 +89,40 @@ static int set_route(unsigned int n)
 	return ret;
 }
 
-static int enable_dsp(void)
+static int program_profile(void)
 {
 	const u8 *p = profile->data;
 	size_t pos = 0;
 	unsigned int i;
+	int ret;
+
+	probe_step = "DSP program transfer";
+	for (i = 0; i < 515; ++i) {
+		unsigned int len = i == 0 || i == 514 ? 4 : i <= 256 ? 22 : i <= 512 ? 18 : 26;
+		unsigned int addr = i == 0 || i >= 513 ? 0x81c :
+			i <= 256 ? 0x400 + 4 * (i - 1) : 4 * (i - 257);
+		if (pos + len > profile->size || get_unaligned_be16(p + pos) != addr)
+			return -EINVAL;
+		ret = send_packet(p + pos, len);
+		if (ret)
+			return ret;
+		pos += len;
+	}
+	if (pos != profile->size)
+		return -EINVAL;
+	probe_step = "initial input route";
+	ret = set_route(route);
+	if (!ret) {
+		probe_step = "initial gain";
+		ret = load_gain(10, muted ? 0 : gain, true);
+	}
+	if (!ret)
+		gpio_set_value_cansleep(amp, have_gain && !muted);
+	return ret;
+}
+
+static int enable_dsp(bool cold_start)
+{
 	int ret;
 
 	gpio_set_value_cansleep(amp, 0);
@@ -105,25 +142,10 @@ static int enable_dsp(void)
 	if (ret)
 		return ret;
 	msleep(200);
-	for (i = 0; i < 515; ++i) {
-		unsigned int len = i == 0 || i == 514 ? 4 : i <= 256 ? 22 : i <= 512 ? 18 : 26;
-		unsigned int addr = i == 0 || i >= 513 ? 0x81c :
-			i <= 256 ? 0x400 + 4 * (i - 1) : 4 * (i - 257);
-		if (pos + len > profile->size || get_unaligned_be16(p + pos) != addr)
-			return -EINVAL;
-		ret = send_packet(p + pos, len);
-		if (ret)
-			return ret;
-		pos += len;
-	}
-	if (pos != profile->size)
-		return -EINVAL;
-	ret = set_route(route);
-	if (!ret)
-		ret = load_gain(10, muted ? 0 : gain, true);
-	if (!ret)
-		gpio_set_value_cansleep(amp, have_gain && !muted);
-	return ret;
+	/* Factory probe queues the programming work after 5400 ticks at 300 Hz. */
+	if (cold_start)
+		msleep(18000);
+	return program_profile();
 }
 
 static ssize_t dsp_write(struct file *file, const char __user *buf, size_t size, loff_t *offset)
@@ -141,7 +163,7 @@ static ssize_t dsp_write(struct file *file, const char __user *buf, size_t size,
 	if (value > UNITY)
 		return -ERANGE;
 	mutex_lock(&dsp_lock);
-	ret = ready ? load_gain(10, muted ? 0 : value, true) : -ENODEV;
+	ret = ready && !reload_failed ? load_gain(10, muted ? 0 : value, true) : -ENODEV;
 	if (!ret) {
 		gain = value;
 		have_gain = true;
@@ -158,12 +180,24 @@ static long dsp_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	if (cmd != _IOWR('V', n, int))
 		return -ENOTTY;
 	mutex_lock(&dsp_lock);
-	if (!ready) {
+	if (!ready || (reload_failed && n != 0x58)) {
 		ret = -ENODEV;
 		goto out;
 	}
 	switch (n) {
-	case 0x58: /* Bank four is already loaded. */
+	case 0x58:
+		/* Stock reloads bank four even when this profile is already active. */
+		gpio_set_value_cansleep(amp, 0);
+		ret = load_gain(10, 0, true);
+		if (!ret)
+			ret = program_profile();
+		reload_failed = !!ret;
+		if (ret)
+			dev_err(&dsp->dev, "profile 4 failed at %s reg=%#x err=%d\n",
+				probe_step, last_reg, ret);
+		else
+			dev_info_ratelimited(&dsp->dev, "profile 4 reloaded route=%#x gain=%#x muted=%d\n",
+					     route, gain, muted);
 		break;
 	case 0x65: case 0x6b: case 0x6c: case 0x6d: case 0x6e:
 		ret = set_route(n);
@@ -199,40 +233,53 @@ static struct miscdevice node = {
 	.minor = MISC_DYNAMIC_MINOR, .name = "adau1701", .fops = &dsp_ops,
 };
 
-static int dsp_probe(struct i2c_client *client, const struct i2c_device_id *id)
+static int attach_dsp(struct i2c_client *client, const struct i2c_device_id *id)
 {
 	struct device_node *np;
 	struct platform_device *pdev;
 	int ret;
 
+	probe_step = "client address";
 	if (client->addr != 0x34 || client->adapter->nr != 3)
 		return -ENODEV;
+	probe_step = "pinctrl provider";
 	np = of_find_compatible_node(NULL, NULL, "mediatek,adau1701");
 	pdev = np ? of_find_device_by_node(np) : NULL;
 	of_node_put(np);
 	if (!pdev)
 		return -EPROBE_DEFER;
+	probe_step = "pinctrl get";
 	pins = pinctrl_get(&pdev->dev);
 	put_device(&pdev->dev);
 	if (IS_ERR(pins))
 		return PTR_ERR(pins);
 	np = of_find_compatible_node(NULL, NULL, "mediatek,ac8257-mygpio");
+	probe_step = "amp GPIO lookup";
 	amp = np ? of_get_named_gpio(np, "amp_mute", 0) : -ENODEV;
 	of_node_put(np);
-	ret = amp < 0 ? amp : devm_gpio_request_one(&client->dev, amp, GPIOF_OUT_INIT_LOW, "adau-amp");
+	probe_step = "amp GPIO request";
+	if (amp < 0) {
+		probe_step = "amp GPIO lookup";
+		ret = amp;
+		goto put_pins;
+	}
+	ret = devm_gpio_request_one(&client->dev, amp, GPIOF_OUT_INIT_LOW, "adau-amp");
 	if (ret)
 		goto put_pins;
+	probe_step = "profile request";
 	ret = request_firmware_direct(&profile, PROFILE, &client->dev);
 	if (ret)
 		goto put_pins;
 	dsp = client;
 	route = 0x6b;
-	have_gain = muted = false;
+	have_gain = muted = reload_failed = false;
 	gain = 0;
-	ret = enable_dsp();
+	probe_step = "DSP initialization";
+	ret = enable_dsp(true);
 	if (!ret) {
 		ready = true;
-		ret = misc_register(&node);
+		probe_step = "device registration";
+	ret = misc_register(&node);
 	}
 	if (!ret)
 		return 0;
@@ -240,6 +287,20 @@ static int dsp_probe(struct i2c_client *client, const struct i2c_device_id *id)
 	release_firmware(profile);
 put_pins:
 	pinctrl_put(pins);
+	return ret;
+}
+
+static int dsp_probe(struct i2c_client *client, const struct i2c_device_id *id)
+{
+	int ret = attach_dsp(client, id);
+
+	if (ret) {
+		scnprintf(probe_report, sizeof(probe_report), "%s errno=%d reg=%#x",
+			  probe_step, ret, last_reg);
+		dev_err(&client->dev, "probe failed: %s\n", probe_report);
+	} else {
+		strscpy(probe_report, "attached", sizeof(probe_report));
+	}
 	return ret;
 }
 
@@ -268,15 +329,16 @@ static int dsp_resume(struct device *dev)
 {
 	int ret;
 	mutex_lock(&dsp_lock);
-	ret = enable_dsp();
+	ret = enable_dsp(false);
 	ready = !ret;
+	reload_failed = false;
 	mutex_unlock(&dsp_lock);
 	return ret;
 }
 static SIMPLE_DEV_PM_OPS(dsp_pm, dsp_suspend, dsp_resume);
 static const struct of_device_id dsp_of[] = { { .compatible = "adi,adau1701" }, {} };
 static struct i2c_driver dsp_driver = {
-	.driver = { .name = "xyauto-adau1701", .of_match_table = dsp_of, .pm = &dsp_pm },
+	.driver = { .name = "xyauto-adau1701", .of_match_table = dsp_of, .probe_type = PROBE_PREFER_ASYNCHRONOUS, .pm = &dsp_pm },
 	.probe = dsp_probe, .remove = dsp_remove,
 };
 module_i2c_driver(dsp_driver);

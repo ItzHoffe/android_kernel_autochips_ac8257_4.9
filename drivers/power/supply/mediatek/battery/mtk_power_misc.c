@@ -150,6 +150,15 @@ int set_shutdown_cond(int shutdown_cond)
 	enable_lbat_shutdown = 0;
 #endif
 
+	/* This vehicle-powered board has no battery backing the SOC estimate. */
+	if (IS_ENABLED(CONFIG_YT5760B_GT915_LVDS_720P) &&
+	    IS_ENABLED(CONFIG_ATC_DISABLE_BAT_CHAGE) &&
+	    (shutdown_cond == UISOC_ONE_PERCENT ||
+	     shutdown_cond == SOC_ZERO_PERCENT)) {
+		pr_info_once("YT5760B: ignoring battery percentage shutdown on external power board\n");
+		return 0;
+	}
+
 	now_current = battery_get_bat_current();
 	now_is_kpoc = is_kernel_power_off_charging();
 	vbat = battery_get_bat_voltage();

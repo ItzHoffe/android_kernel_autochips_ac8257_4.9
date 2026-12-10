@@ -62,6 +62,7 @@ obj-y += mtk-soc-pcm-voice-usb.o mtk-soc-pcm-voice-usb-echoref.o
 obj-y += mtk-soc-pcm-dl1-i2s0.o mtk-soc-pcm-dl1-i2s0Dl1.o mtk-soc-pcm-i2s0-awb.o mtk-soc-pcm-i2s0-awb2.o
 #obj-y += mtk-soc-pcm-hdmi.o
 obj-y += mtk-soc-pcm-uldlloopback.o mtk-soc-pcm-dl2.o
+obj-$(CONFIG_YT5760B_ADAU1701_AUDIO) += mtk-soc-pcm-deep-buffer-dl.o
 #obj-y += mtk-soc-pcm-mod-dai.o mtk-soc-pcm-deep-buffer-dl.o
 #obj-y += mtk-soc-pcm_anc.o
 #obj-y += mtk-soc-pcm-voice-ultra.o

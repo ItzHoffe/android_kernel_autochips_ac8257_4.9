@@ -1,3 +1,5 @@
+#include <linux/uaccess.h>
+#include <uapi/linux/sched/types.h>
 #include "tpd.h"
 #define GUP_FW_INFO
 #include "tpd_custom_gt9xx.h"
@@ -1259,6 +1261,35 @@ static int init_ti_link(struct i2c_client *client)
 }
 #endif
 
+#ifdef CONFIG_YT5760B_GT915_LVDS_720P
+/* Factory MetaZone calibration for the XYAuto 1024x600 touch sensor. */
+static const struct {
+	int x, y;
+	unsigned short code;
+} yt_bezel_keys[] = {
+	{1080, 107, 583}, {1075, 167, KEY_HOMEPAGE}, {1080, 240, KEY_BACK},
+	{1078, 309, 586}, {1077, 389, 587},
+};
+
+static int yt_bezel_index(int x, int y)
+{
+	int i, best = -1, limit = 40;
+
+	for (i = 0; i < ARRAY_SIZE(yt_bezel_keys); i++) {
+		int dx = abs(x - yt_bezel_keys[i].x);
+		int dy = abs(y - yt_bezel_keys[i].y);
+		int m = min(dx, dy);
+		int distance = dx + dy - (m >> 1) - (m >> 2) + (m >> 4);
+
+		if (distance < limit) {
+			limit = distance;
+			best = i;
+		}
+	}
+	return best;
+}
+#endif
+
 static s32 tpd_i2c_probe(struct i2c_client *client, const struct i2c_device_id *id)
 {
 	s32 err = 0;
@@ -1386,6 +1417,13 @@ static s32 tpd_i2c_probe(struct i2c_client *client, const struct i2c_device_id *
 	init_wr_node(client);
 #endif
 
+#ifdef CONFIG_YT5760B_GT915_LVDS_720P
+	{
+		int key;
+		for (key = 0; key < ARRAY_SIZE(yt_bezel_keys); key++)
+			input_set_capability(tpd->dev, EV_KEY, yt_bezel_keys[key].code);
+	}
+#endif
 	thread = kthread_run(touch_event_handler, 0, TPD_DEVICE);
 
 	if (IS_ERR(thread)) {
@@ -1648,6 +1686,11 @@ static int touch_event_handler(void *unused)
 	u8 touch_num = 0;
 	u8 finger = 0;
 	static u8 pre_touch;
+	u8 screen_contacts;
+#ifdef CONFIG_YT5760B_GT915_LVDS_720P
+	unsigned int previous_keys = 0, keys;
+	int key;
+#endif
 	static u8 pre_key;
 	u8 key_value = 0;
 	u8 *coor_data = NULL;
@@ -1773,6 +1816,10 @@ static int touch_event_handler(void *unused)
 
 		//GTP_DEBUG("pre_touch:%02x, finger:%02x.", pre_touch, finger);
 
+		screen_contacts = 0;
+#ifdef CONFIG_YT5760B_GT915_LVDS_720P
+		keys = 0;
+#endif
 		if (touch_num) {
 			for (i = 0; i < touch_num; i++) {
 				coor_data = &point_data[i * 8 + 3];
@@ -1781,6 +1828,14 @@ static int touch_event_handler(void *unused)
 				input_x = coor_data[1] | coor_data[2] << 8;
 				input_y = coor_data[3] | coor_data[4] << 8;
 				input_w = coor_data[5] | coor_data[6] << 8;
+#ifdef CONFIG_YT5760B_GT915_LVDS_720P
+				key = yt_bezel_index(input_x, input_y);
+				if (key >= 0) {
+					keys |= BIT(key);
+					continue;
+				}
+#endif
+				screen_contacts++;
 
 				//GTP_DEBUG("Original touch point : [X:%04d, Y:%04d]", input_x,
 				//	  input_y);
@@ -1806,13 +1861,17 @@ static int touch_event_handler(void *unused)
 #endif
 				tpd_down(input_x, input_y, input_w, id);
 			}
-		} else if (pre_touch) {
-			//GTP_DEBUG("Touch Release!");
-			tpd_up(0, 0, 0);
-		} else {
-			//GTP_DEBUG("Additional Eint!");
 		}
-		pre_touch = touch_num;
+		if (!screen_contacts && pre_touch)
+			tpd_up(0, 0, 0);
+		pre_touch = screen_contacts;
+#ifdef CONFIG_YT5760B_GT915_LVDS_720P
+		for (key = 0; key < ARRAY_SIZE(yt_bezel_keys); key++)
+			if ((previous_keys ^ keys) & BIT(key))
+				input_report_key(tpd->dev, yt_bezel_keys[key].code,
+						 !!(keys & BIT(key)));
+		previous_keys = keys;
+#endif
 		/* input_report_key(tpd->dev, BTN_TOUCH, (touch_num || key_value)); */
 
 		if (tpd != NULL && tpd->dev != NULL)

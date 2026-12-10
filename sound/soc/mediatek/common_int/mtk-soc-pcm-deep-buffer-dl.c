@@ -69,7 +69,7 @@
 #endif
 
 #ifdef CONFIG_ATC_AOSP_ENHANCEMENT
-#if CAPTURE_PMIC_REF_TO_I2S1
+#if defined(CAPTURE_PMIC_REF_TO_I2S1) && CAPTURE_PMIC_REF_TO_I2S1
 #define USE_I2S1DAC_AND_I2S1DAC2 0
 #define USE_I2S3 1
 #else
@@ -253,44 +253,46 @@ mtk_deep_buffer_dl_pointer(struct snd_pcm_substream *substream)
 static int mtk_deep_buffer_dl_hw_params(struct snd_pcm_substream *substream,
 					struct snd_pcm_hw_params *hw_params)
 {
-	int ret = 0;
+	struct snd_pcm_runtime *runtime = substream->runtime;
+	size_t bytes = params_buffer_bytes(hw_params);
 
-	substream->runtime->dma_bytes = params_buffer_bytes(hw_params);
-	if (substream->runtime->dma_bytes <= GetPLaybackSramFullSize() &&
-	    AllocateAudioSram(&substream->runtime->dma_addr,
-			      &substream->runtime->dma_area,
-			      substream->runtime->dma_bytes, substream,
-			      params_format(hw_params), false) == 0) {
-		SetHighAddr(deep_buffer_mem_blk, false,
-			    substream->runtime->dma_addr);
-	} else {
-		substream->runtime->dma_area = deep_buffer_dl_dma_buf.area;
-		substream->runtime->dma_addr = deep_buffer_dl_dma_buf.addr;
-		SetHighAddr(deep_buffer_mem_blk, true,
-			    substream->runtime->dma_addr);
-		mPlaybackDramState = true;
+	/* ALSA clears this buffer with normal memory operations. The
+	 * AC8257 internal SRAM is mapped as device memory on ARM64.
+	 */
+	if (!bytes || PAGE_ALIGN(bytes) > deep_buffer_dl_dma_buf.bytes)
+		return -EINVAL;
+
+	runtime->dma_area = deep_buffer_dl_dma_buf.area;
+	runtime->dma_addr = deep_buffer_dl_dma_buf.addr;
+	runtime->dma_bytes = bytes;
+	SetHighAddr(deep_buffer_mem_blk, true, runtime->dma_addr);
+	if (!mPlaybackDramState) {
 		AudDrv_Emi_Clk_On();
+		mPlaybackDramState = true;
 	}
-
 	set_mem_block(substream, hw_params, pMemControl, deep_buffer_mem_blk);
-
-	pr_debug("dma_bytes = %zu dma_area = %p dma_addr = 0x%lx\n",
-		 substream->runtime->dma_bytes, substream->runtime->dma_area,
-		 (long)substream->runtime->dma_addr);
-
-	return ret;
+	return 0;
 }
 
 static int mtk_deep_buffer_dl_hw_free(struct snd_pcm_substream *substream)
 {
-	pr_debug("%s substream = %p\n", __func__, substream);
-	if (mPlaybackDramState == true) {
+	if (mPlaybackDramState) {
 		AudDrv_Emi_Clk_Off();
 		mPlaybackDramState = false;
-	} else
-		freeAudioSram((void *)substream);
-
+	}
+	substream->runtime->dma_area = NULL;
+	substream->runtime->dma_addr = 0;
+	substream->runtime->dma_bytes = 0;
 	return 0;
+}
+
+static int mtk_deep_buffer_dl_mmap(struct snd_pcm_substream *substream,
+				  struct vm_area_struct *vma)
+{
+	struct snd_pcm_runtime *runtime = substream->runtime;
+
+	return dma_mmap_coherent(mDev, vma, runtime->dma_area,
+				 runtime->dma_addr, runtime->dma_bytes);
 }
 
 static struct snd_pcm_hw_constraint_list constraints_sample_rates = {
@@ -509,7 +511,7 @@ static int mtk_deep_buffer_dl_prepare(struct snd_pcm_substream *substream)
 				  Soc_Aud_AFE_IO_Block_I2S1_DAC_2);
 #endif
 
-#if CAPTURE_PMIC_REF_TO_I2S1
+#if defined(CAPTURE_PMIC_REF_TO_I2S1) && CAPTURE_PMIC_REF_TO_I2S1
 		SetIntfConnection(Soc_Aud_InterCon_Connection,
 					deep_buffer_mem_blk_io,
 					Soc_Aud_AFE_IO_Block_I2S1_DAC_2);
@@ -634,14 +636,6 @@ static int mtk_deep_buffer_dl_trigger(struct snd_pcm_substream *substream,
 	return -EINVAL;
 }
 
-static void *dummy_page[2];
-static struct page *mtk_deep_buffer_dl_page(struct snd_pcm_substream *substream,
-					    unsigned long offset)
-{
-	pr_debug("%s\n", __func__);
-	return virt_to_page(dummy_page[substream->stream]); /* the same page */
-}
-
 static int mtk_deep_buffer_dl_ack(struct snd_pcm_substream *substream)
 {
 	int size_per_frame = audio_frame_to_bytes(substream, 1);
@@ -707,11 +701,11 @@ static struct snd_pcm_ops mtk_deep_buffer_dl_ops = {
 	.prepare = mtk_deep_buffer_dl_prepare,
 	.trigger = mtk_deep_buffer_dl_trigger,
 	.pointer = mtk_deep_buffer_dl_pointer,
-	.page = mtk_deep_buffer_dl_page,
+	.mmap = mtk_deep_buffer_dl_mmap,
 	.ack = mtk_deep_buffer_dl_ack,
 };
 
-static int mtk_deep_buffer_dl_platform_probe(struct snd_soc_platform *platform)
+static int mtk_deep_buffer_dl_platform_probe(struct snd_soc_component *component)
 {
 	deep_buffer_mem_blk =
 		get_usage_digital_block(AUDIO_USAGE_DEEPBUFFER_PLAYBACK);
@@ -728,11 +722,11 @@ static int mtk_deep_buffer_dl_platform_probe(struct snd_soc_platform *platform)
 	pr_debug("%s(), deep_buffer_mem_blk %d, deep_buffer_mem_blk_io %d\n",
 		 __func__, deep_buffer_mem_blk, deep_buffer_mem_blk_io);
 
-	snd_soc_add_platform_controls(platform, deep_buffer_dl_controls,
+	snd_soc_add_component_controls(component, deep_buffer_dl_controls,
 				      ARRAY_SIZE(deep_buffer_dl_controls));
 	/* allocate dram */
-	deep_buffer_dl_dma_buf.area = dma_alloc_coherent(
-		platform->dev, SOC_HIFI_DEEP_BUFFER_SIZE,
+	deep_buffer_dl_dma_buf.area = dmam_alloc_coherent(
+		component->dev, SOC_HIFI_DEEP_BUFFER_SIZE,
 		&deep_buffer_dl_dma_buf.addr, GFP_KERNEL | GFP_DMA);
 	if (!deep_buffer_dl_dma_buf.area)
 		return -ENOMEM;
@@ -743,7 +737,8 @@ static int mtk_deep_buffer_dl_platform_probe(struct snd_soc_platform *platform)
 	return 0;
 }
 
-static struct snd_soc_platform_driver mtk_deep_buffer_dl_soc_platform = {
+static struct snd_soc_component_driver mtk_deep_buffer_dl_soc_platform = {
+	.name = MT_SOC_DEEP_BUFFER_DL_PCM,
 	.ops = &mtk_deep_buffer_dl_ops,
 	.probe = mtk_deep_buffer_dl_platform_probe,
 };
@@ -764,14 +759,14 @@ static int mtk_deep_buffer_dl_probe(struct platform_device *pdev)
 
 	mDev = &pdev->dev;
 
-	return snd_soc_register_platform(&pdev->dev,
-					 &mtk_deep_buffer_dl_soc_platform);
+	return snd_soc_register_component(&pdev->dev,
+					 &mtk_deep_buffer_dl_soc_platform, NULL, 0);
 }
 
 static int mtk_deep_buffer_dl_remove(struct platform_device *pdev)
 {
 	pr_debug("%s()\n", __func__);
-	snd_soc_unregister_platform(&pdev->dev);
+	snd_soc_unregister_component(&pdev->dev);
 	return 0;
 }
 

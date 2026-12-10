@@ -267,7 +267,7 @@ snd-soc-rt5509-objs := rt5509.o rt5509-regmap.o rt5509-calib.o
 ifneq ($(CONFIG_ARCH_MTK_PROJECT), "ac8257_evb")
 ifneq ($(CONFIG_ARCH_MTK_PROJECT), "ac8257_jac")
 # LibreHU: no TDA7729 on the Jancar UJC201 (absent from the stock kernel)
-ifneq ($(CONFIG_JANCAR_SOLUTION),y)
+ifeq ($(filter y,$(CONFIG_JANCAR_SOLUTION) $(CONFIG_YT5760B_ADAU1701_AUDIO)),)
 ccflags-y +=	-DUSE_TDA7729
 snd-soc-tda7729-objs := tda7729.o
 endif
@@ -541,7 +541,7 @@ obj-$(CONFIG_SND_SOC_MT2701)	+= mt2712-codec.o
 
 ifneq ($(CONFIG_ARCH_MTK_PROJECT), "ac8257_evb")
 ifneq ($(CONFIG_ARCH_MTK_PROJECT), "ac8257_jac")
-ifneq ($(CONFIG_JANCAR_SOLUTION),y)
+ifeq ($(filter y,$(CONFIG_JANCAR_SOLUTION) $(CONFIG_YT5760B_ADAU1701_AUDIO)),)
 obj-$(CONFIG_SND_SOC) += snd-soc-tda7729.o
 endif
 endif
