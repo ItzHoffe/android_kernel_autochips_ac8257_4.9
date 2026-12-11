@@ -3392,7 +3392,22 @@ static int pseudo_port_probe(struct platform_device *pdev)
 	int ret;
 	struct device *dev;
 	struct device_dma_parameters *dma_param;
-#ifndef CONFIG_ARM64
+#ifdef CONFIG_ARM64
+	struct iommu_domain *domain;
+	struct iova_domain *iovad;
+
+	/* The cookie exists before ARM64 DMA setup initializes its IOVA tree. */
+	domain = iommu_get_domain_for_dev(&pdev->dev);
+	if (!domain)
+		return -EPROBE_DEFER;
+	iovad = iommu_dma_get_iovad(domain);
+	if (!iovad || !iovad->granule || !iovad->start_pfn) {
+		dev_err(&pdev->dev, "DMA IOVA domain was not initialized\n");
+		return -ENODEV;
+	}
+	dev_dbg(&pdev->dev, "DMA IOVA granule %lu, start PFN %#lx\n",
+		iovad->granule, iovad->start_pfn);
+#else
 	struct device_node *node;
 	struct platform_device *pimudev;
 

@@ -550,11 +550,18 @@ static void __init mm_init(void)
 	pti_init();
 }
 
+#ifdef CONFIG_YT5760B_ARM64_BOOT_STAGES
+extern void yt5760b_record_c_stage(unsigned int stage);
+#else
+static inline void yt5760b_record_c_stage(unsigned int stage) {}
+#endif
+
 asmlinkage __visible void __init start_kernel(void)
 {
 	char *command_line;
 	char *after_dashes;
 
+	yt5760b_record_c_stage(31);
 	set_task_stack_end_magic(&init_task);
 	smp_setup_processor_id();
 	debug_objects_early_init();
@@ -571,6 +578,7 @@ asmlinkage __visible void __init start_kernel(void)
 	boot_cpu_init();
 	page_address_init();
 	pr_notice("%s", linux_banner);
+	yt5760b_record_c_stage(32);
 	setup_arch(&command_line);
 	mm_init_cpumask(&init_mm);
 	setup_command_line(command_line);
@@ -1078,6 +1086,65 @@ static inline void mark_readonly(void)
 }
 #endif
 
+
+/* This recovery build deliberately stops before the first userspace init. */
+bool yt5760b_r3_watchdog_armed;
+
+static int yt5760b_r3_starve_watchdog(void *unused)
+{
+    local_irq_disable();
+    preempt_disable();
+    for (;;)
+        cpu_relax();
+    return 0;
+}
+
+static void __noreturn yt5760b_r3_watchdog_test(void)
+{
+    const unsigned int cpu = cpumask_next(0, cpu_online_mask);
+    const char expected[] = "YT5760B-V7-R3-01";
+    char got[sizeof(expected) - 1];
+    struct task_struct *worker;
+    void __iomem *sram;
+
+    sram = ioremap(0x0010dc50, sizeof(got) + sizeof(u32));
+    if (!sram) {
+        pr_emerg("YT5760B R3: SRAM mapping unavailable\n");
+        goto hold;
+    }
+    memcpy_fromio(got, sram, sizeof(got));
+    if (readl(sram + sizeof(got)) || memcmp(got, expected, sizeof(got))) {
+        pr_emerg("YT5760B R3: entry marker missing or test already used\n");
+        goto unmap;
+    }
+    if (cpu >= nr_cpu_ids) {
+        pr_emerg("YT5760B R3: no secondary CPU, watchdog test skipped\n");
+        goto unmap;
+    }
+    worker = kthread_create(yt5760b_r3_starve_watchdog, NULL, "yt5760b-r3-wdt");
+    if (IS_ERR(worker)) {
+        pr_emerg("YT5760B R3: watchdog worker could not start\n");
+        goto unmap;
+    }
+    kthread_bind(worker, cpu);
+    writel(0x44573352, sram + sizeof(got)); /* R3WD */
+    if (readl(sram + sizeof(got)) != 0x44573352) {
+        pr_emerg("YT5760B R3: watchdog latch did not stick\n");
+        kthread_stop(worker);
+        goto unmap;
+    }
+    iounmap(sram);
+    pr_emerg("YT5760B R3: entry marker verified; starving watchdog on CPU%u before userspace\n", cpu);
+    WRITE_ONCE(yt5760b_r3_watchdog_armed, true);
+    wake_up_process(worker);
+    goto hold;
+unmap:
+    iounmap(sram);
+hold:
+    for (;;)
+        schedule_timeout_uninterruptible(HZ);
+}
+
 static int __ref kernel_init(void *unused)
 {
 	int ret;
@@ -1100,6 +1167,8 @@ static int __ref kernel_init(void *unused)
 	numa_default_policy();
 
 	rcu_end_inkernel_boot();
+
+	yt5760b_r3_watchdog_test();
 
 	if (ramdisk_execute_command) {
 		ret = run_init_process(ramdisk_execute_command);

@@ -49,17 +49,26 @@
 #define KEXEC_NOTE_BYTES ((KEXEC_NOTE_HEAD_BYTES * 2) +		\
 			  KEXEC_CORE_NOTE_NAME_BYTES +		\
 			  KEXEC_CORE_NOTE_DESC_BYTES)
-typedef u32 note_buf_t[KEXEC_NOTE_BYTES / 4];
+typedef u32 mrdump_note_buf_t[KEXEC_NOTE_BYTES / 4];
+
+static inline void mrdump_disable_fiq(void)
+{
+#ifdef CONFIG_ARM64
+    asm volatile("msr daifset, #1" : : : "memory");
+#else
+    local_fiq_disable();
+#endif
+}
 
 static int crashing_cpu;
 
-static note_buf_t __percpu *crash_notes;
+static mrdump_note_buf_t __percpu *crash_notes;
 
 static unsigned long mrdump_output_lbaooo;
 
 static char mrdump_lk[12];
 
-static u32 *append_elf_note(u32 *buf, char *name, unsigned int type,
+static u32 *mrdump_append_elf_note(u32 *buf, char *name, unsigned int type,
 				void *data, size_t data_len)
 {
 	struct elf_note note;
@@ -77,7 +86,7 @@ static u32 *append_elf_note(u32 *buf, char *name, unsigned int type,
 	return buf;
 }
 
-static void final_note(u32 *buf)
+static void mrdump_final_note(u32 *buf)
 {
 	struct elf_note note;
 
@@ -102,9 +111,9 @@ static void crash_save_cpu(struct pt_regs *regs, int cpu)
 	memset(&prstatus, 0, sizeof(prstatus));
 	prstatus.pr_pid = current->pid;
 	elf_core_copy_kernel_regs((elf_gregset_t *)&prstatus.pr_reg, regs);
-	buf = append_elf_note(buf, KEXEC_CORE_NOTE_NAME, NT_PRSTATUS,
+	buf = mrdump_append_elf_note(buf, KEXEC_CORE_NOTE_NAME, NT_PRSTATUS,
 			      &prstatus, sizeof(prstatus));
-	final_note(buf);
+	mrdump_final_note(buf);
 }
 
 #if defined(CONFIG_FIQ_GLUE)
@@ -135,7 +144,7 @@ static void aee_kdump_cpu_stop(void *arg, void *regs, void *svc_sp)
 		mrdump_save_control_register(creg);
 	}
 
-	local_fiq_disable();
+	mrdump_disable_fiq();
 	local_irq_disable();
 
 	dis_D_inner_fL1L2();
@@ -179,7 +188,7 @@ static void mrdump_stop_noncore_cpu(void *unused)
 		mrdump_save_control_register(creg);
 	}
 
-	local_fiq_disable();
+	mrdump_disable_fiq();
 	local_irq_disable();
 
 	dis_D_inner_fL1L2();
@@ -251,7 +260,7 @@ void __mrdump_create_oops_dump(enum AEE_REBOOT_MODE reboot_mode,
 		crash_record = &mrdump_cblock->crash_record;
 
 		local_irq_disable();
-		local_fiq_disable();
+		mrdump_disable_fiq();
 
 #if defined(CONFIG_SMP)
 		__mrdump_reboot_stop_all(crash_record);
@@ -294,7 +303,7 @@ int __init mrdump_full_init(void)
 	}
 
 	/* Allocate memory for saving cpu registers. */
-	crash_notes = alloc_percpu(note_buf_t);
+	crash_notes = alloc_percpu(mrdump_note_buf_t);
 	if (!crash_notes) {
 		pr_notice("MT-RAMDUMP: Memory allocation for saving cpu register failed\n");
 		return -ENOMEM;

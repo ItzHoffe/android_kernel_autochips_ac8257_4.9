@@ -204,9 +204,9 @@ static const struct snd_kcontrol_new tda7729_mode_controls[] = {
     TDA7729_MODE_SWITCH("TDA7729Subr_SoftStep_Switch",18,7,1,1)  //AUDIO_AREA_SUBR_SOFT_STEP
 };
 
-int tda7729_mode_controls_add(struct snd_soc_codec *codec)
+int tda7729_mode_controls_add(struct snd_soc_component *component)
 {
-    snd_soc_add_codec_controls(codec, tda7729_mode_controls, ARRAY_SIZE(tda7729_mode_controls));
+    snd_soc_add_component_controls(component, tda7729_mode_controls, ARRAY_SIZE(tda7729_mode_controls));
 
     pr_info("<tda7729_mode_controls_add> ok! \n");
 

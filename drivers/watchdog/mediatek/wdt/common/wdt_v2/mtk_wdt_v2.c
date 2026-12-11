@@ -953,8 +953,13 @@ static void wdt_fiq(void *arg, void *regs, void *svc_sp)
 	aee_wdt_fiq_info(arg, regs, svc_sp);
 }
 #else /* CONFIG_FIQ_GLUE */
+extern bool yt5760b_r3_watchdog_armed;
+
 static irqreturn_t mtk_wdt_isr(int irq, void *dev_id)
 {
+	if (READ_ONCE(yt5760b_r3_watchdog_armed))
+		panic("YT5760B R3 watchdog timeout before userspace");
+
 	pr_info("%s\n", __func__);
 
 #ifndef __USING_DUMMY_WDT_DRV__ /* FPGA will set this flag */
