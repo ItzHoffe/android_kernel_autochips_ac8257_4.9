@@ -94,13 +94,23 @@ typedef struct mtz_dev_info {
 	struct resvd_mem_info reserved_mem_info;
 } mtzdev_info;
 
+#ifdef CONFIG_COMPAT
 typedef struct {
-	unsigned int InSize;
-	unsigned int OutSize;
-	u32 pInBuf;
-	u32 pOutBuf;
-	u32 pBytesReturned;
+#ifdef CONFIG_YT5760B_GT915_LVDS_720P
+	/* The factory ARM32 libmetazone pairs each pointer with its size. */
+	compat_uptr_t pInBuf;
+	compat_uint_t InSize;
+	compat_uptr_t pOutBuf;
+	compat_uint_t OutSize;
+#else
+	compat_uint_t InSize;
+	compat_uint_t OutSize;
+	compat_uptr_t pInBuf;
+	compat_uptr_t pOutBuf;
+#endif
+	compat_uptr_t pBytesReturned;
 } MTZ_IOCTL_DATA_32;
+#endif
 
 struct resvd_mem_info *g_mtz_rsvmem_info = NULL;
 
@@ -1786,14 +1796,20 @@ bool MTZ_IOControl(int context, int code, u8 *pInBuffer, int inSize, u8 *pOutBuf
 
 
 	case IOCTL_MZ_FLUSH:
-		if (pInBuffer)
-			fgBlock = *(int *) pInBuffer;
+		if (pInBuffer) {
+			if (inSize < sizeof(u32))
+				return false;
+			fgBlock = *(int *)pInBuffer;
+		}
 		u4Ret = MetaZone_Flush(fgBlock);
 		break;
 
 	case IOCTL_MZ_FACTORY_REST:
-		if (pInBuffer)
-			fgBlock = *(int *) pInBuffer;
+		if (pInBuffer) {
+			if (inSize < sizeof(u32))
+				return false;
+			fgBlock = *(int *)pInBuffer;
+		}
 		u4Ret = MetaZone_Factory_Rest();
 		break;
 
@@ -1833,184 +1849,82 @@ static int mtz_release(struct inode *inode, struct file *file)
 }
 
 
+static long mtz_ioctl_data(struct file *filp, unsigned int cmd,
+			   const WIN32_IOCTL_DATA *args)
+{
+	void *in = NULL, *out = NULL;
+	int returned;
+	int *bytes = args->pBytesReturned ? &returned : NULL;
+	long ret = -EFAULT;
+
+	if (!filp->private_data)
+		return -ENODEV;
+
+	/* The largest input is three words; data buffers cannot exceed the zone. */
+	if (args->InSize > 3 * sizeof(u32) || args->OutSize > MTZ_MAX_SIZE ||
+	    (args->InSize && !args->pInBuf) ||
+	    (args->OutSize && !args->pOutBuf))
+		return -EINVAL;
+
+	if (args->InSize) {
+		in = memdup_user(args->pInBuf, args->InSize);
+		if (IS_ERR(in))
+			return PTR_ERR(in);
+	}
+
+	if (args->OutSize) {
+		out = kvmalloc(args->OutSize, GFP_KERNEL);
+		if (!out) {
+			ret = -ENOMEM;
+			goto out;
+		}
+		/* Binary write commands use the output field as input. */
+		if (copy_from_user(out, args->pOutBuf, args->OutSize))
+			goto out;
+	}
+
+	if (bytes && copy_from_user(bytes, args->pBytesReturned, sizeof(returned)))
+		goto out;
+
+	if (!MTZ_IOControl((int)(uintptr_t)filp->private_data, cmd,
+			  in, args->InSize, out, args->OutSize, bytes)) {
+		ret = -1;
+		goto out;
+	}
+	if ((out && copy_to_user(args->pOutBuf, out, args->OutSize)) ||
+	    (bytes && copy_to_user(args->pBytesReturned, bytes, sizeof(returned))))
+		goto out;
+	ret = 0;
+out:
+	kvfree(out);
+	kfree(in);
+	return ret;
+}
+
 static long mtz_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 {
-	void *private_data = NULL;
-	WIN32_IOCTL_DATA win_ioctl;
-	void *pInBuf;
-	void *pOutBuf;
-	unsigned int *pBytesReturned;
-	bool bRet = false;
-	u8 alloc_in_buf = 0;
-	u8 alloc_out_buf = 0;
-	u8 alloc_byte_returned = 0;
-	long ret = 0;
-	unsigned long l_size = 0;
-	pr_info("[MTZ] enter mtz_ioctl.\n");
+	WIN32_IOCTL_DATA args;
 
-	private_data = filp->private_data;
-	if (!private_data) {
-		pr_err("[MTZ] filp private_data error, can't get device handler.\n");
-		ret = -2;
-		goto ioctl_err;
-	}
-	if (copy_from_user((void *)&win_ioctl, (void *)arg, sizeof(win_ioctl))) {
-		pr_err("[MTZ] copy source ioctl parameter failed.\n");
-		ret = -4;
-		goto ioctl_err;
-	}
-	pInBuf = win_ioctl.pInBuf;
-	pOutBuf = win_ioctl.pOutBuf;
-	pBytesReturned = win_ioctl.pBytesReturned;
-
-	/***********************************************
-	***** because of the CONFIG_CPU_SW_DOMAIN_PAN,    ****
-	***** cann't use userspace pointer address(arg),modify code  *
-	**** by Hui Yang @ 2018.03.08                                     ****
-	************************************************/
-
-	//if ((win_ioctl.InSize) && (((WIN32_IOCTL_DATA*)arg)->pInBuf)){
-	if ((win_ioctl.InSize) && (win_ioctl.pInBuf)){
-		win_ioctl.pInBuf = kzalloc(win_ioctl.InSize, GFP_KERNEL);
-		if (win_ioctl.pInBuf){
-			//l_size=copy_from_user(win_ioctl.pInBuf, ((WIN32_IOCTL_DATA*)arg)->pInBuf, win_ioctl.InSize);
-			l_size=copy_from_user(win_ioctl.pInBuf, pInBuf, win_ioctl.InSize);
-			alloc_in_buf = 1;
-		} else {
-			pr_err("[MTZ] copy source ioctl parameter (pInBuf) failed.\n");
-			ret = -5;
-			goto ioctl_err;
-		}
-	}
-
-	//if ((win_ioctl.OutSize) && (((WIN32_IOCTL_DATA*)arg)->pOutBuf)){
-	if ((win_ioctl.OutSize) && (win_ioctl.pOutBuf)){
-		win_ioctl.pOutBuf = kzalloc(win_ioctl.OutSize, GFP_KERNEL);
-		if (win_ioctl.pOutBuf){
-			//l_size=copy_from_user(win_ioctl.pOutBuf, ((WIN32_IOCTL_DATA*)arg)->pOutBuf, win_ioctl.OutSize);
-			l_size=copy_from_user(win_ioctl.pOutBuf, pOutBuf, win_ioctl.OutSize);
-			alloc_out_buf = 1;
-		} else {
-			pr_err("[MTZ] copy source ioctl parameter (pOutBuf) failed.\n");
-			ret = -6;
-			goto ioctl_err;
-		}
-	}
-	//if (((WIN32_IOCTL_DATA*)arg)->pBytesReturned){
-	if (win_ioctl.pBytesReturned){
-		win_ioctl.pBytesReturned = kzalloc(sizeof(unsigned int), GFP_KERNEL);
-		if (win_ioctl.pBytesReturned){
-			//l_size=copy_from_user(win_ioctl.pBytesReturned, ((WIN32_IOCTL_DATA*)arg)->pBytesReturned, sizeof(unsigned int));
-			l_size=copy_from_user(win_ioctl.pBytesReturned, pBytesReturned, sizeof(unsigned int));
-			alloc_byte_returned = 1;
-		} else {
-			pr_err("[MTZ] copy source ioctl parameter (pBytesReturned) failed.\n");
-			ret = -7;
-			goto ioctl_err;
-		}
-	}
-	bRet = MTZ_IOControl((int)(uintptr_t)private_data,
-				cmd,
-				(u8 *) win_ioctl.pInBuf,
-				win_ioctl.InSize,
-				(u8 *) win_ioctl.pOutBuf,
-				win_ioctl.OutSize, win_ioctl.pBytesReturned);
-
-	/* Process data only in success */
-	if (bRet){
-		if (alloc_in_buf) {
-			/*
-			ret = copy_to_user((void *)((WIN32_IOCTL_DATA*)arg)->pInBuf,
-								(void *)win_ioctl.pInBuf,
-								win_ioctl.InSize);
-			*/
-			ret = copy_to_user((void *)pInBuf,
-								(void *)win_ioctl.pInBuf,
-								win_ioctl.InSize);
-			if (ret) {
-				pr_err("[MTZ] copy result to ioctl parameter (pBytesReturned) failed.\n");
-				ret = -8;
-				bRet = false;
-				goto ioctl_err;
-			}
-		}
-
-		if (alloc_out_buf) {
-			/*
-			ret = copy_to_user((void *)((WIN32_IOCTL_DATA*)arg)->pOutBuf,
-								(void *)win_ioctl.pOutBuf,
-							win_ioctl.OutSize);
-							*/
-			ret = copy_to_user((void *)pOutBuf,
-								(void *)win_ioctl.pOutBuf,
-							win_ioctl.OutSize);
-			if (ret) {
-				pr_err("[MTZ] copy result to ioctl parameter (pBytesReturned) failed.\n");
-				ret = -9;
-				bRet = false;
-				goto ioctl_err;
-			}
-		}
-
-		if (alloc_byte_returned) {
-			/*
-			ret = copy_to_user((void *)((WIN32_IOCTL_DATA*)arg)->pBytesReturned,
-								(void *)win_ioctl.pBytesReturned,
-								sizeof(unsigned int));
-			*/
-			ret = copy_to_user((void *)pBytesReturned,
-								(void *)win_ioctl.pBytesReturned,
-								sizeof(unsigned int));
-			if (ret) {
-				pr_err("[MTZ] copy result to ioctl parameter (pBytesReturned) failed.\n");
-				ret = -10;
-				bRet = false;
-				goto ioctl_err;
-			}
-		}
-	}
-
-
-ioctl_err:
-	if (alloc_in_buf) {
-		kfree(win_ioctl.pInBuf);
-		win_ioctl.pInBuf = NULL;
-	}
-
-	if (alloc_out_buf) {
-		kfree(win_ioctl.pOutBuf);
-		win_ioctl.pOutBuf = NULL;
-	}
-
-	if (alloc_byte_returned) {
-		kfree(win_ioctl.pBytesReturned);
-		win_ioctl.pBytesReturned = NULL;
-	}
-
-	return bRet ? 0 : (-1);
+	if (copy_from_user(&args, (void __user *)arg, sizeof(args)))
+		return -EFAULT;
+	return mtz_ioctl_data(filp, cmd, &args);
 }
 
 #ifdef CONFIG_COMPAT
 static long mtz_ioctl_32(struct file *filp, unsigned int cmd, unsigned long arg)
 {
-	WIN32_IOCTL_DATA __user *mtz_ioctl_data;
-	MTZ_IOCTL_DATA_32 mtz_ioctl_data32;
-	if (copy_from_user(&mtz_ioctl_data32, (void __user *)arg, sizeof(mtz_ioctl_data32)))
+	MTZ_IOCTL_DATA_32 compat_args;
+	WIN32_IOCTL_DATA args;
+
+	if (copy_from_user(&compat_args, compat_ptr(arg), sizeof(compat_args)))
 		return -EFAULT;
 
-	mtz_ioctl_data = compat_alloc_user_space(sizeof(*mtz_ioctl_data));
-	if (!access_ok(VERIFY_WRITE, mtz_ioctl_data, sizeof(*mtz_ioctl_data))
-		|| __put_user(mtz_ioctl_data32.InSize, &mtz_ioctl_data->InSize)
-		|| __put_user(mtz_ioctl_data32.OutSize, &mtz_ioctl_data->OutSize)
-		|| __put_user((void __user *)(unsigned long)mtz_ioctl_data32.pInBuf, &mtz_ioctl_data->pInBuf)
-		|| __put_user((void __user *)(unsigned long)mtz_ioctl_data32.pOutBuf, &mtz_ioctl_data->pOutBuf)
-		|| __put_user((void __user *)(unsigned long)mtz_ioctl_data32.pBytesReturned, &mtz_ioctl_data->pBytesReturned))
-		return -EFAULT;
-
-	if (!filp->f_op->unlocked_ioctl)
-		return -ENOIOCTLCMD;
-	pr_err("[MTZ] mtz_ioctl_32 into\n");
-	return filp->f_op->unlocked_ioctl(filp, cmd, (unsigned long)mtz_ioctl_data);
+	args.InSize = compat_args.InSize;
+	args.OutSize = compat_args.OutSize;
+	args.pInBuf = compat_ptr(compat_args.pInBuf);
+	args.pOutBuf = compat_ptr(compat_args.pOutBuf);
+	args.pBytesReturned = compat_ptr(compat_args.pBytesReturned);
+	return mtz_ioctl_data(filp, cmd, &args);
 }
 #endif
 

@@ -162,9 +162,11 @@ void pvr_counting_fence_timeline_force_complete(
 
 	spin_lock_irqsave(&timeline->active_fences_lock, flags);
 
-	/* This is just a safety measurement. Normally we should never see any
-	 * unsignaled sw fences when we come here. Warn if we still do! */
-	WARN_ON(!list_empty(&timeline->active_fences));
+	/* A client may close a software timeline with pending fences.
+	 * Complete them so waiters and timeline references are released.
+	 */
+	if (!list_empty(&timeline->active_fences))
+		pr_debug_ratelimited("pvr: completing pending fences on timeline close\n");
 
 	list_for_each_safe(entry, tmp, &timeline->active_fences) {
 		struct pvr_counting_fence *fence =
