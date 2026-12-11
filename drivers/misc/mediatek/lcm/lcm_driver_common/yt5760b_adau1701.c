@@ -10,16 +10,22 @@
 #include <linux/of_platform.h>
 #include <linux/pinctrl/consumer.h>
 #include <linux/uaccess.h>
+#include <linux/workqueue.h>
 #include <asm/unaligned.h>
 
 #define PROFILE "yt5760b-adau1701.bin"
 #define UNITY 0x00800000
+/* Stock waits 5400 ticks at 300 Hz before loading the profile. */
+#define COLD_SETTLE_MS 18000
 static DEFINE_MUTEX(dsp_lock);
 static struct i2c_client *dsp;
 static struct pinctrl *pins;
 static int amp;
 static u32 gain;
 static bool have_gain, muted, ready, reload_failed;
+static bool init_pending, power_prepared, suspended, digital_override;
+static void dsp_cold_work(struct work_struct *work);
+static DECLARE_DELAYED_WORK(cold_work, dsp_cold_work);
 static unsigned int route;
 static const struct firmware *profile;
 
@@ -89,6 +95,12 @@ static int set_route(unsigned int n)
 	return ret;
 }
 
+static void update_amp(void)
+{
+	gpio_set_value_cansleep(amp, ready && !suspended && !reload_failed &&
+				     have_gain && !muted);
+}
+
 static int program_profile(void)
 {
 	const u8 *p = profile->data;
@@ -116,12 +128,10 @@ static int program_profile(void)
 		probe_step = "initial gain";
 		ret = load_gain(10, muted ? 0 : gain, true);
 	}
-	if (!ret)
-		gpio_set_value_cansleep(amp, have_gain && !muted);
 	return ret;
 }
 
-static int enable_dsp(bool cold_start)
+static int power_up_dsp(void)
 {
 	int ret;
 
@@ -142,10 +152,49 @@ static int enable_dsp(bool cold_start)
 	if (ret)
 		return ret;
 	msleep(200);
-	/* Factory probe queues the programming work after 5400 ticks at 300 Hz. */
-	if (cold_start)
-		msleep(18000);
-	return program_profile();
+	return 0;
+}
+
+static void dsp_cold_work(struct work_struct *work)
+{
+	int ret;
+
+	mutex_lock(&dsp_lock);
+	if (!init_pending || suspended)
+		goto out;
+	if (!power_prepared) {
+		ret = power_up_dsp();
+		if (ret)
+			goto failed;
+		power_prepared = true;
+		strscpy(probe_report, "waiting for DSP settle", sizeof(probe_report));
+		schedule_delayed_work(&cold_work, msecs_to_jiffies(COLD_SETTLE_MS));
+		goto out;
+	}
+
+	ret = program_profile();
+	if (!ret && digital_override) {
+		probe_step = "initial digital input override";
+		ret = input_gain(4, true);
+	}
+	if (ret)
+		goto failed;
+
+	init_pending = false;
+	digital_override = false;
+	ready = true;
+	update_amp();
+	strscpy(probe_report, "attached", sizeof(probe_report));
+	dev_info(&dsp->dev, "cold DSP initialization complete\n");
+	goto out;
+failed:
+	init_pending = false;
+	update_amp();
+	scnprintf(probe_report, sizeof(probe_report), "%s errno=%d reg=%#x",
+		  probe_step, ret, last_reg);
+	dev_err(&dsp->dev, "cold DSP initialization failed: %s\n", probe_report);
+out:
+	mutex_unlock(&dsp_lock);
 }
 
 static ssize_t dsp_write(struct file *file, const char __user *buf, size_t size, loff_t *offset)
@@ -163,11 +212,16 @@ static ssize_t dsp_write(struct file *file, const char __user *buf, size_t size,
 	if (value > UNITY)
 		return -ERANGE;
 	mutex_lock(&dsp_lock);
-	ret = ready && !reload_failed ? load_gain(10, muted ? 0 : value, true) : -ENODEV;
+	if (suspended || (!init_pending && (!ready || reload_failed)))
+		ret = -ENODEV;
+	else if (init_pending)
+		ret = 0;
+	else
+		ret = load_gain(10, muted ? 0 : value, true);
 	if (!ret) {
 		gain = value;
 		have_gain = true;
-		gpio_set_value_cansleep(amp, !muted);
+		update_amp();
 	}
 	mutex_unlock(&dsp_lock);
 	return ret ? ret : (ssize_t)size;
@@ -180,8 +234,29 @@ static long dsp_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	if (cmd != _IOWR('V', n, int))
 		return -ENOTTY;
 	mutex_lock(&dsp_lock);
-	if (!ready || (reload_failed && n != 0x58)) {
+	if (suspended || (!init_pending && (!ready || (reload_failed && n != 0x58)))) {
 		ret = -ENODEV;
+		goto out;
+	}
+	/* The initial profile will apply the latest settings received during boot. */
+	if (init_pending) {
+		switch (n) {
+		case 0x58:
+			digital_override = false;
+			break;
+		case 0x65: case 0x6b: case 0x6c: case 0x6d: case 0x6e:
+			route = n;
+			digital_override = false;
+			break;
+		case 0x66:
+			digital_override = true;
+			break;
+		case 0x67: case 0x68:
+			muted = n == 0x67;
+			break;
+		default:
+			ret = -ENOTTY;
+		}
 		goto out;
 	}
 	switch (n) {
@@ -192,6 +267,7 @@ static long dsp_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		if (!ret)
 			ret = program_profile();
 		reload_failed = !!ret;
+		update_amp();
 		if (ret)
 			dev_err(&dsp->dev, "profile 4 failed at %s reg=%#x err=%d\n",
 				probe_step, last_reg, ret);
@@ -212,7 +288,7 @@ static long dsp_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		muted = n == 0x67;
 		ret = load_gain(10, muted ? 0 : gain, true);
 		if (!ret)
-			gpio_set_value_cansleep(amp, have_gain && !muted);
+			update_amp();
 		break;
 	default:
 		ret = -ENOTTY;
@@ -270,20 +346,24 @@ static int attach_dsp(struct i2c_client *client, const struct i2c_device_id *id)
 	ret = request_firmware_direct(&profile, PROFILE, &client->dev);
 	if (ret)
 		goto put_pins;
+	mutex_lock(&dsp_lock);
 	dsp = client;
 	route = 0x6b;
 	have_gain = muted = reload_failed = false;
+	ready = power_prepared = suspended = digital_override = false;
+	init_pending = true;
 	gain = 0;
-	probe_step = "DSP initialization";
-	ret = enable_dsp(true);
-	if (!ret) {
-		ready = true;
-		probe_step = "device registration";
+	probe_step = "device registration";
 	ret = misc_register(&node);
-	}
-	if (!ret)
+	if (!ret) {
+		strscpy(probe_report, "cold initialization queued", sizeof(probe_report));
+		schedule_delayed_work(&cold_work, 0);
+		mutex_unlock(&dsp_lock);
 		return 0;
-	ready = false;
+	}
+	init_pending = false;
+	dsp = NULL;
+	mutex_unlock(&dsp_lock);
 	release_firmware(profile);
 put_pins:
 	pinctrl_put(pins);
@@ -298,8 +378,6 @@ static int dsp_probe(struct i2c_client *client, const struct i2c_device_id *id)
 		scnprintf(probe_report, sizeof(probe_report), "%s errno=%d reg=%#x",
 			  probe_step, ret, last_reg);
 		dev_err(&client->dev, "probe failed: %s\n", probe_report);
-	} else {
-		strscpy(probe_report, "attached", sizeof(probe_report));
 	}
 	return ret;
 }
@@ -308,8 +386,13 @@ static int dsp_remove(struct i2c_client *client)
 {
 	misc_deregister(&node);
 	mutex_lock(&dsp_lock);
-	ready = false;
-	gpio_set_value_cansleep(amp, 0);
+	init_pending = ready = false;
+	suspended = true;
+	update_amp();
+	mutex_unlock(&dsp_lock);
+	cancel_delayed_work_sync(&cold_work);
+	mutex_lock(&dsp_lock);
+	dsp = NULL;
 	release_firmware(profile);
 	pinctrl_put(pins);
 	mutex_unlock(&dsp_lock);
@@ -319,19 +402,30 @@ static int dsp_remove(struct i2c_client *client)
 static int dsp_suspend(struct device *dev)
 {
 	mutex_lock(&dsp_lock);
-	ready = false;
-	gpio_set_value_cansleep(amp, 0);
+	suspended = true;
+	ready = power_prepared = false;
+	update_amp();
 	mutex_unlock(&dsp_lock);
+	cancel_delayed_work_sync(&cold_work);
 	return 0;
 }
 
 static int dsp_resume(struct device *dev)
 {
-	int ret;
+	int ret = 0;
+
 	mutex_lock(&dsp_lock);
-	ret = enable_dsp(false);
-	ready = !ret;
-	reload_failed = false;
+	suspended = false;
+	if (init_pending) {
+		schedule_delayed_work(&cold_work, 0);
+	} else {
+		ret = power_up_dsp();
+		if (!ret)
+			ret = program_profile();
+		ready = !ret;
+		reload_failed = false;
+		update_amp();
+	}
 	mutex_unlock(&dsp_lock);
 	return ret;
 }
