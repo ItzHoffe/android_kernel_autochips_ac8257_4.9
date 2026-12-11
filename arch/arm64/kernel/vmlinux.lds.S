@@ -237,6 +237,10 @@ SECTIONS
 	. = ALIGN(PAGE_SIZE);
 	idmap_pg_dir = .;
 	. += IDMAP_DIR_SIZE;
+#ifdef CONFIG_YT5760B_ARM64_BOOT_STAGES
+	yt5760b_stage_ptes = .;
+	. += PAGE_SIZE;
+#endif
 
 #ifdef CONFIG_UNMAP_KERNEL_AT_EL0
 	tramp_pg_dir = .;

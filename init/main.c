@@ -550,11 +550,18 @@ static void __init mm_init(void)
 	pti_init();
 }
 
+#ifdef CONFIG_YT5760B_ARM64_BOOT_STAGES
+extern void yt5760b_record_c_stage(unsigned int stage);
+#else
+static inline void yt5760b_record_c_stage(unsigned int stage) {}
+#endif
+
 asmlinkage __visible void __init start_kernel(void)
 {
 	char *command_line;
 	char *after_dashes;
 
+	yt5760b_record_c_stage(31);
 	set_task_stack_end_magic(&init_task);
 	smp_setup_processor_id();
 	debug_objects_early_init();
@@ -571,6 +578,7 @@ asmlinkage __visible void __init start_kernel(void)
 	boot_cpu_init();
 	page_address_init();
 	pr_notice("%s", linux_banner);
+	yt5760b_record_c_stage(32);
 	setup_arch(&command_line);
 	mm_init_cpumask(&init_mm);
 	setup_command_line(command_line);

@@ -116,7 +116,77 @@ pe_header:
 	 *  x24        __primary_switch() .. relocate_kernel()
 	 *                                        current RELR displacement
 	 */
+	.macro yt_boot_stage stage
+#ifdef CONFIG_YT5760B_ARM64_BOOT_STAGES
+	mov	w9, #\stage
+	bl	yt5760b_record_stage
+#endif
+	.endm
+
+	/* At first virtual entry x30 still holds the return to the identity
+	 * map. x6 is dead at these sites; the writer preserves x0-x8.
+	 */
+	.macro yt_virtual_stage first, randomized
+#ifdef CONFIG_YT5760B_ARM64_BOOT_STAGES
+	mov	x6, x30
+	tst	x23, ~(MIN_KIMG_ALIGN - 1)
+	mov	w9, #\first
+	mov	w10, #\randomized
+	csel	w9, w9, w10, eq
+	bl	yt5760b_record_stage
+	mov	x30, x6
+#endif
+	.endm
+
 ENTRY(stext)
+#ifdef CONFIG_YT5760B_ARM64_BOOT_STAGES
+	yt_boot_stage 1
+#elif defined(YT5760B_ENTRY_DIAGNOSTIC) && defined(CONFIG_YT5760B_GT915_LVDS_720P)
+	/*
+	 * Board-specific diagnostic. MMU and D-cache are off. Both stock and
+	 * LibreHU reserve 4 KiB ramoops dump slots from PA 0x47c90000.
+	 * Leave slot zero for a subsequent panic. Preserve x0-x3 and the stack.
+	 */
+	movz	x9, #0x1000
+	movk	x9, #0x47c9, lsl #16
+	mov	w10, #4
+	movz	w11, #0x4244
+	movk	w11, #0x4347, lsl #16
+.Lyt_check_slot:
+	ldr	w12, [x9]
+	cmp	w12, w11
+	b.ne	.Lyt_next_slot
+	ldr	w12, [x9, #4]
+	cbnz	w12, .Lyt_next_slot
+	ldr	w12, [x9, #8]
+	cbz	w12, .Lyt_write_entry
+.Lyt_next_slot:
+	add	x9, x9, #4096
+	subs	w10, w10, #1
+	b.ne	.Lyt_check_slot
+	b	.Lyt_entry_done
+.Lyt_write_entry:
+	adr	x10, .Lyt_message
+	add	x11, x9, #12
+	mov	w12, #(.Lyt_message_end - .Lyt_message)
+	mov	w13, w12
+.Lyt_copy_entry:
+	ldrb	w14, [x10], #1
+	strb	w14, [x11], #1
+	subs	w13, w13, #1
+	b.ne	.Lyt_copy_entry
+	dsb	sy
+	str	w12, [x9, #4]		// ring write index
+	dsb	sy
+	str	w12, [x9, #8]		// publish size last
+	dsb	sy
+	b	.Lyt_entry_done
+.Lyt_message:
+	.ascii	"====0.000000-D\nYT5760B-LHU419-A64-STEXT-V1\n"
+.Lyt_message_end:
+	.balign	4
+.Lyt_entry_done:
+#endif
 	bl	preserve_boot_args
 	bl	el2_setup			// Drop to EL1, w0=cpu_boot_mode
 	adrp	x23, __PHYS_OFFSET
@@ -373,6 +443,33 @@ __create_page_tables:
 	adr_l	x6, __idmap_text_end		// __pa(__idmap_text_end)
 
 	map_memory x0, x1, x3, x6, x7, x3, x4, x10, x11, x12, x13, x14
+#ifdef CONFIG_YT5760B_ARM64_BOOT_STAGES
+	/* 4K/39-bit: x0 is the PMD table for the identity-mapped code.
+	 * Install one previously empty PMD, with only the marker pages valid.
+	 * The page-table clearing and invalidation below cover this PTE page.
+	 */
+	movz	x10, #0x47c9, lsl #16
+	eor	x11, x10, x3
+	lsr	x11, x11, #PGDIR_SHIFT
+	cbnz	x11, .Lyt_mapping_done
+	ubfx	x11, x10, #PMD_SHIFT, #9
+	ldr	x12, [x0, x11, lsl #3]
+	cbnz	x12, .Lyt_mapping_done
+	adrp	x12, yt5760b_stage_ptes
+	orr	x13, x12, #PMD_TYPE_TABLE
+	str	x13, [x0, x11, lsl #3]
+	add	x10, x10, #39, lsl #12
+	mov_q	x13, PTE_TYPE_PAGE | PTE_AF | PTE_SHARED | PTE_PXN | PTE_UXN | PTE_ATTRINDX(MT_NORMAL_NC)
+	mov	w14, #34
+.Lyt_map_slot:
+	ubfx	x11, x10, #PAGE_SHIFT, #9
+	orr	x15, x13, x10
+	str	x15, [x12, x11, lsl #3]
+	add	x10, x10, #1, lsl #12
+	subs	w14, w14, #1
+	b.ne	.Lyt_map_slot
+.Lyt_mapping_done:
+#endif
 
 	/*
 	 * Map the kernel image (starting with PHYS_OFFSET).
@@ -446,14 +543,19 @@ __primary_switched:
 	tst	x23, ~(MIN_KIMG_ALIGN - 1)	// already running randomized?
 	b.ne	0f
 	mov	x0, x21				// pass FDT address in x0
+	yt_boot_stage 2
 	bl	kaslr_early_init		// parse FDT for KASLR options
+	yt_boot_stage 26
 	cbz	x0, 0f				// KASLR disabled? just proceed
+	yt_boot_stage 27
 	orr	x23, x23, x0			// record KASLR offset
+	yt_boot_stage 28
 	ldp	x29, x30, [sp], #16		// we must enable KASLR, return
 	ret					// to __primary_switch()
 0:
 #endif
 	add	sp, sp, #16
+	yt_boot_stage 30
 	mov	x29, #0
 	mov	x30, #0
 	b	start_kernel
@@ -932,6 +1034,80 @@ __relocate_kernel:
 ENDPROC(__relocate_kernel)
 #endif
 
+#ifdef CONFIG_YT5760B_ARM64_BOOT_STAGES
+/* w9 = stage 1..8. Preserve x0-x8, x18-x29 and SP. This routine is
+ * reachable through the identity map directly after enabling the MMU.
+ */
+ENTRY(yt5760b_record_stage)
+	movz	x10, #0x8000
+	movk	x10, #0x47cb, lsl #16
+	/* Keep the existing V4 records in slots 41 and 42 intact. */
+	cmp	w9, #2
+	sub	x11, x10, #2, lsl #12
+	csel	x10, x11, x10, ls
+	add	x10, x10, x9, lsl #12
+	cmp	w9, #1
+	b.eq	.Lyt_stage_probe		// only the physical entry is pre-MMU
+	/* Never dereference a low VA unless it still maps the intended PA. */
+	mrs	x16, par_el1
+	at	s1e1w, x10
+	isb
+	mrs	x17, par_el1
+	msr	par_el1, x16
+	tbnz	x17, #0, .Lyt_stage_return
+	ubfx	x17, x17, #12, #36
+	lsr	x16, x10, #12
+	cmp	x17, x16
+	b.ne	.Lyt_stage_return
+.Lyt_stage_probe:
+	ldr	w11, [x10]
+	movz	w12, #0x4244
+	movk	w12, #0x4347, lsl #16
+	cmp	w11, w12
+	b.ne	.Lyt_stage_return
+	ldr	w11, [x10, #4]
+	cbnz	w11, .Lyt_stage_return
+	ldr	w11, [x10, #8]
+	cbnz	w11, .Lyt_stage_return
+	adr	x11, .Lyt_stage_message
+	add	x12, x10, #12
+	mov	w13, #(.Lyt_stage_message_end - .Lyt_stage_message)
+	mov	w14, w13
+.Lyt_stage_copy:
+	ldrb	w15, [x11], #1
+	strb	w15, [x12], #1
+	subs	w14, w14, #1
+	b.ne	.Lyt_stage_copy
+	mov	w16, #10
+	udiv	w17, w9, w16
+	msub	w15, w17, w16, w9
+	add	w17, w17, #48
+	strb	w17, [x12], #1
+	add	w15, w15, #48
+	strb	w15, [x12], #1
+	mov	w15, #10
+	strb	w15, [x12]
+	add	w13, w13, #3
+	dsb	sy
+	str	w13, [x10, #4]
+	dsb	sy
+	str	w13, [x10, #8]
+	dsb	sy
+.Lyt_stage_return:
+	ret
+.Lyt_stage_message:
+	.ascii	"====0.000000-D\nYT5760B-LHU419-A64-V6-STAGE-"
+.Lyt_stage_message_end:
+	.balign	4
+ENDPROC(yt5760b_record_stage)
+
+/* C entry point uses the normal AArch64 argument convention. */
+ENTRY(yt5760b_record_c_stage)
+	mov	w9, w0
+	b	yt5760b_record_stage
+ENDPROC(yt5760b_record_c_stage)
+#endif
+
 __primary_switch:
 #ifdef CONFIG_RANDOMIZE_BASE
 	mov	x19, x0				// preserve new SCTLR_EL1 value
@@ -948,6 +1124,7 @@ __primary_switch:
 	ldr	x8, =__primary_switched
 	adrp	x0, __PHYS_OFFSET
 	blr	x8
+	yt_boot_stage 29
 
 	/*
 	 * If we return here, we have a KASLR displacement in x23 which we need
@@ -968,7 +1145,6 @@ __primary_switch:
 	ic	iallu				// flush instructions fetched
 	dsb	nsh				// via old mapping
 	isb
-
 	bl	__relocate_kernel
 #endif
 #endif

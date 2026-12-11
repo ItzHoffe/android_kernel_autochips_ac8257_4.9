@@ -12,6 +12,8 @@
  */
 
 #include <linux/ring_buffer.h>
+#include <linux/sched/clock.h>
+#include <linux/sched/stat.h>
 #include <linux/trace_events.h>
 #include "mtk_ftrace.h"
 #include "trace.h"

@@ -5,6 +5,9 @@
 
 CPPFLAGS_vmlinux.lds	:= -DTEXT_OFFSET=$(TEXT_OFFSET)
 AFLAGS_head.o		:= -DTEXT_OFFSET=$(TEXT_OFFSET)
+ifeq ($(YT5760B_ENTRY_DIAGNOSTIC),1)
+AFLAGS_head.o += -DYT5760B_ENTRY_DIAGNOSTIC
+endif
 CFLAGS_armv8_deprecated.o := -I$(src)
 
 CFLAGS_REMOVE_ftrace.o = -pg

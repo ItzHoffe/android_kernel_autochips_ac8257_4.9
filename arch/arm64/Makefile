@@ -38,6 +38,16 @@ LDFLAGS_vmlinux	+= --fix-cortex-a53-843419
   endif
 endif
 
+# This kernel uses __stack_chk_guard. Android-target Clang otherwise
+# emits userspace TLS canary loads, including before start_kernel().
+ifeq ($(CONFIG_YT5760B_GT915_LVDS_720P),y)
+ifeq ($(CONFIG_STACKPROTECTOR),y)
+ifeq ($(cc-name),clang)
+KBUILD_CFLAGS += -mstack-protector-guard=global
+endif
+endif
+endif
+
 KBUILD_DEFCONFIG := defconfig
 
 # Check for binutils support for specific extensions
