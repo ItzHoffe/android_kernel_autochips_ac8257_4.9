@@ -1,0 +1,5 @@
+# Restore the MediaTek boot profiler interface used by XYAuto Android.
+CONFIG_MTPROF=y
+# CONFIG_MTK_SCHED_MONITOR is not set
+# CONFIG_MTK_WQ_DEBUG is not set
+# CONFIG_MTK_RCU_MONITOR is not set
