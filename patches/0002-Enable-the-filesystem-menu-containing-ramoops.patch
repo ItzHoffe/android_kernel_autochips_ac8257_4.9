@@ -1,0 +1,24 @@
+From f526a11be3f873279be283cde34615f4f27af3ad Mon Sep 17 00:00:00 2001
+From: itzhoffe <42281263+ItzHoffe@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 18:46:08 +0100
+Subject: [PATCH 2/3] Enable the filesystem menu containing ramoops
+
+---
+ arch/arm64/configs/yt5760b_diag.fragment | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/arch/arm64/configs/yt5760b_diag.fragment b/arch/arm64/configs/yt5760b_diag.fragment
+index b61a71ef2..b0b247e77 100644
+--- a/arch/arm64/configs/yt5760b_diag.fragment
++++ b/arch/arm64/configs/yt5760b_diag.fragment
+@@ -18,6 +18,7 @@ CONFIG_SERIAL_8250=y
+ CONFIG_SERIAL_8250_CONSOLE=y
+ CONFIG_SERIAL_8250_MT6577=y
+ CONFIG_SERIAL_EARLYCON=y
++CONFIG_MISC_FILESYSTEMS=y
+ CONFIG_PSTORE=y
+ CONFIG_PSTORE_RAM=y
+ CONFIG_PSTORE_CONSOLE=y
+-- 
+2.53.0
+

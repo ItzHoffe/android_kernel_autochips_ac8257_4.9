@@ -1,0 +1,77 @@
+From f6ea95fbebdc6aecde5be606e853c1b9e67a2768 Mon Sep 17 00:00:00 2001
+From: itzhoffe <42281263+ItzHoffe@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 18:46:35 +0100
+Subject: [PATCH 3/3] Package and independently check a compile-only V7-format
+ recovery container
+
+---
+ tools/xyauto/package-recovery.py | 57 ++++++++++++++++++++++++++++++++
+ 1 file changed, 57 insertions(+)
+ create mode 100644 tools/xyauto/package-recovery.py
+
+diff --git a/tools/xyauto/package-recovery.py b/tools/xyauto/package-recovery.py
+new file mode 100644
+index 000000000..51e02892f
+--- /dev/null
++++ b/tools/xyauto/package-recovery.py
+@@ -0,0 +1,57 @@
++"""Pack a compile-only diagnostic with the verified V7 TWRP ramdisk."""
++import gzip
++import hashlib
++from pathlib import Path
++import struct
++import subprocess
++import sys
++import tempfile
++import zlib
++
++reference, kernel, mkbootdir, destination = map(Path, sys.argv[1:])
++digest = lambda data: hashlib.sha256(data).hexdigest()
++original = reference.read_bytes()
++if digest(original) != '7d23428b9c27ef57f72caaa87eeb6a10593e27b4bc72cb2768cf7cbd2dc195eb':
++    raise ValueError('Unexpected V7 reference image')
++
++def sections(data):
++    u32 = lambda offset: struct.unpack_from('<I', data, offset)[0]
++    page = u32(36)
++    assert data[:8] == b'ANDROID!' and page == 2048 and u32(40) == 1
++    assert u32(24) == 0
++    ksize, rsize, osize = u32(8), u32(16), u32(1632)
++    align = lambda n: (n + page - 1) // page * page
++    start = page + align(ksize)
++    overlay = struct.unpack_from('<Q', data, 1636)[0]
++    assert overlay == start + align(rsize) and overlay + osize <= len(data)
++    return data[page:page+ksize], data[start:start+rsize], data[overlay:overlay+osize]
++
++oldkernel, ramdisk, overlay = sections(original)
++z = zlib.decompressobj(31)
++z.decompress(oldkernel)
++assert z.eof and z.unused_data[:4] == bytes.fromhex('d00dfeed')
++raw = gzip.decompress(kernel.read_bytes())
++assert raw[56:60] == b'ARM\x64' and b'Linux version 5.15.' in raw
++with tempfile.TemporaryDirectory() as temp:
++    tmp = Path(temp)
++    args = subprocess.check_output([sys.executable, mkbootdir/'unpack_bootimg.py',
++        '--boot_img', reference, '--out', tmp, '--format=mkbootimg', '-0'])
++    (tmp/'base.dtb').write_bytes(z.unused_data)
++    subprocess.run([Path(__file__).with_name('prepare-dtb.sh'), tmp/'base.dtb', tmp/'diag.dtb'], check=True)
++    subprocess.run(['dd', 'if='+str(tmp/'recovery_dtbo'), 'of='+str(tmp/'overlay.dtb'),
++                    'bs=1', 'skip='+str(struct.unpack_from('>I', overlay, 36)[0]), 'status=none'], check=True)
++    subprocess.run(['fdtoverlay','-i',tmp/'diag.dtb','-o',tmp/'effective.dtb',tmp/'overlay.dtb'],check=True)
++    payload = kernel.read_bytes() + (tmp/'diag.dtb').read_bytes()
++    (tmp/'kernel').write_bytes(payload)
++    result = tmp/'recovery.img'
++    subprocess.run([sys.executable, mkbootdir/'mkbootimg.py', *args.decode().rstrip('\0').split('\0'),
++                    '--output',result], check=True)
++    image = result.read_bytes()
++    assert sections(image) == (payload, ramdisk, overlay)
++    for begin,end in [(12,16),(20,36),(36,576),(608,1632)]:
++        assert image[begin:end] == original[begin:end]
++    assert len(image) <= 32*1024*1024
++    destination.write_bytes(image)
++    print('COMPILE ONLY', destination, len(image), digest(image))
++    print('ARM64 text offset',hex(struct.unpack_from('<Q', raw, 8)[0]),'V7 load address',hex(struct.unpack_from('<I',original,12)[0]))
++    print('ramdisk sha256',digest(ramdisk),'overlay sha256',digest(overlay))
+-- 
+2.53.0
+
