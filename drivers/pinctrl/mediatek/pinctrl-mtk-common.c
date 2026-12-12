@@ -14,7 +14,9 @@
  */
 
 #include <linux/io.h>
+#include <linux/rcupdate.h>
 #include <linux/gpio/driver.h>
+#include <linux/irqchip/mtk-eint.h>
 #include <linux/of.h>
 #include <linux/of_address.h>
 #include <linux/of_device.h>
@@ -2389,6 +2391,38 @@ mtk_eint_debounce_process(struct mtk_pinctrl *pctl, int index)
 	}
 }
 
+#ifdef CONFIG_YT5760B_ACC_WAKE_GUARD
+static struct mtk_pinctrl __rcu *wake_pctl;
+
+static void mtk_eint_clear_wake_controller(void *data)
+{
+	if (rcu_access_pointer(wake_pctl) == data) {
+		rcu_assign_pointer(wake_pctl, NULL);
+		synchronize_rcu();
+	}
+}
+
+bool mtk_eint_wake_pending(unsigned int eint)
+{
+	const struct mtk_eint_offsets *offsets;
+	struct mtk_pinctrl *controller;
+	u32 bit = BIT(eint & 0x1f);
+	bool pending = false;
+
+	rcu_read_lock();
+	controller = rcu_dereference(wake_pctl);
+	if (controller && eint < controller->devdata->ap_num &&
+	    (READ_ONCE(controller->wake_mask[eint >> 5]) & bit)) {
+		offsets = &controller->devdata->eint_offsets;
+		pending = readl(mtk_eint_get_offset(controller, eint,
+						  offsets->stat)) & bit;
+	}
+	rcu_read_unlock();
+
+	return pending;
+}
+#endif
+
 /*
  * mt_eint_print_status: Print the EINT status register.
  */
@@ -2793,6 +2827,13 @@ int mtk_pctrl_init(struct platform_device *pdev,
 	irq_set_chained_handler_and_data(irq, mtk_eint_irq_handler, pctl);
 	if (mtk_eint_create_attr(&pdev->dev))
 		pr_warn("mtk_eint create attribute error\n");
+
+#ifdef CONFIG_YT5760B_ACC_WAKE_GUARD
+	if (devm_add_action(&pdev->dev, mtk_eint_clear_wake_controller, pctl))
+		dev_warn(&pdev->dev, "Could not register EINT wake guard\n");
+	else
+		rcu_assign_pointer(wake_pctl, pctl);
+#endif
 
 	pr_info("mtk_pctrl_init--->OK\n");
 	return 0;
