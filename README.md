@@ -16,6 +16,23 @@ The [original LibreHU Jancar UJC201 README](https://github.com/LibreHU/android_k
 | Startup fixes | `/proc/bootprof` recorded startup events, the watchdog trigger used level-low, and the IRQ 189 conflict stopped while DualARM retained the interrupt. |
 | Vendor init fixes | The FPSGO module-load error and the unsupported `lz4k` write disappeared after updating the two stock vendor init files. `lz4` swap remained active. |
 
+## Startup and ACC OFF timings
+
+The saved stock XYAuto 1.80.3 boot completed in **20.2 seconds**. The V7 DSP wake build at `43846d66d` completed in **39.7 seconds**. Both measurements run from Linux kernel start to Android setting `sys.boot_completed=1`.
+
+| Phase | Stock | V7 |
+| --- | ---: | ---: |
+| Device discovery (`ueventd`) | 0.6 s | 4.1 s |
+| Filesystem checks and mounting (`mount_all`) | 0.5 s | 3.7 s |
+| Mount finished to Zygote start | 1.0 s | 5.1 s |
+| Zygote start to Android boot complete | 13.8 s | 21.0 s |
+
+Both boots checked the same seven partitions. V7 reported a clean userdata filesystem and negotiated HS400 eMMC. V7's boot header adds `initcall_debug=1` and `loglevel=8`, and the saved trace includes 921 initcall completion messages. A boot-only test image removes those two options while keeping the same kernel, ramdisk and device tree. Its startup timings still need to be measured on the unit.
+
+On **ACC OFF**, stock Android completed its modem power-off request in **0.33–0.35 seconds**. During one V7 cycle, the modem accepted `AT+EPOF` in **0.14 seconds**, while Android hit its radio wakelock timeout about **60.6 seconds** after requesting shutdown. Just before the request, LibreHU Service's incoming-call helper registered over the stock MediaTek radio callbacks. The helper discards solicited responses, leaving four Android requests pending. This is separate from the verified ACC wake fix above.
+
+The pending ACC OFF test turns **Let incoming calls ring** off in **LibreHU Service → Phone → 4G modem (MediaTek)** on stock XYAuto, then reboots once so the stock phone framework registers fresh callbacks. The test should confirm that `EVENT_MODEM_POWER_OFF_DONE` returns promptly and, on units with a SIM, check that incoming calls still ring through stock telephony. Restore the original switch position to roll back.
+
 ## Building the kernel
 
 The successful Android builds used Linux or WSL with Android Clang r416183b, the AArch64 Android GCC 4.9 cross-toolchain, GNU Make, and the usual kernel build utilities. Run the commands from the repository root in Bash. Set `YT5760B_ANDROID_CONFIG` to an existing full V7 Android kernel configuration, `CLANG` to the Clang executable, and `CROSS_COMPILE` to the cross-toolchain prefix ending in `aarch64-linux-android-`.
