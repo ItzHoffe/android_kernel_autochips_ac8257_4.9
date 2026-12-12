@@ -541,6 +541,13 @@ config YT5760B_ACC_WAKE_GUARD
 	  pending. The interrupt will be handled when the kernel unwinds
 	  suspend and re-enables interrupts.
 
+config YT5760B_ACC_TOUCH
+	bool "XYAuto YT5760B ignition and touchscreen compatibility"
+	depends on YT5760B_GT915_LVDS_720P && TOUCHSCREEN_MTK_GT928=y
+	depends on MTK_PMIC_COMMON && MTK_PMIC_CHIP_MT6357
+	help
+	  Handle the factory XYAuto Android ignition requests through /dev/mygpio.
+
 config YT5760B_ARM64_BOOT_STAGES
 	bool "YT5760B ARM64 early boot stage records"
 	depends on YT5760B_GT915_LVDS_720P && ARM64_4K_PAGES && ARM64_VA_BITS_39 && PSTORE_RAM=y

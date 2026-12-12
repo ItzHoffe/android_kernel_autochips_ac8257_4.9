@@ -1,5 +1,6 @@
 #include <linux/uaccess.h>
 #include <uapi/linux/sched/types.h>
+#include <linux/yt5760b_touch.h>
 #include "tpd.h"
 #define GUP_FW_INFO
 #include "tpd_custom_gt9xx.h"
@@ -38,6 +39,27 @@ static int tpd_eint_mode = 1;
 static int tpd_polling_time = 50;
 static DECLARE_WAIT_QUEUE_HEAD(waiter);
 static DEFINE_MUTEX(i2c_access);
+
+static bool acc_touch_on = true;
+#ifdef CONFIG_YT5760B_ACC_TOUCH
+/* ACC owns one IRQ-disable reference, independent of display suspend. */
+static unsigned int acc_touch_irq;
+
+void yt5760b_touch_set_acc(bool on)
+{
+	mutex_lock(&i2c_access);
+	if (on != acc_touch_on) {
+		acc_touch_on = on;
+		if (acc_touch_irq) {
+			if (on)
+				enable_irq(acc_touch_irq);
+			else
+				disable_irq(acc_touch_irq);
+		}
+	}
+	mutex_unlock(&i2c_access);
+}
+#endif
 
 static int touchscreen_extern_flag = 0;
 
@@ -1462,6 +1484,14 @@ static s32 tpd_i2c_probe(struct i2c_client *client, const struct i2c_device_id *
 	queue_delayed_work(gtp_charger_check_workqueue, &gtp_charger_check_work,
 			   TPD_CHARGER_CHECK_CIRCLE);
 #endif
+#ifdef CONFIG_YT5760B_ACC_TOUCH
+	/* Apply ACC requests received while Goodix was still probing. */
+	mutex_lock(&i2c_access);
+	acc_touch_irq = touch_irq;
+	if (!acc_touch_on)
+		disable_irq(acc_touch_irq);
+	mutex_unlock(&i2c_access);
+#endif
 	tpd_load_status = 1;
 
 	GTP_INFO("%s, success run Done", __func__);
@@ -1488,6 +1518,12 @@ static irqreturn_t tpd_interrupt_handler(int irq, void *dev_id)
 
 static int tpd_i2c_remove(struct i2c_client *client)
 {
+#ifdef CONFIG_YT5760B_ACC_TOUCH
+	/* The devm IRQ teardown resets its disable depth. */
+	mutex_lock(&i2c_access);
+	acc_touch_irq = 0;
+	mutex_unlock(&i2c_access);
+#endif
 #if GTP_CREATE_WR_NODE
 	uninit_wr_node();
 #endif
@@ -1722,13 +1758,11 @@ static int touch_event_handler(void *unused)
 		set_current_state(TASK_RUNNING);
 
 		mutex_lock(&i2c_access);
-		disable_irq(touch_irq);
-
-		if (tpd_halt) {
+		if (tpd_halt || !acc_touch_on) {
 			mutex_unlock(&i2c_access);
-			//GTP_DEBUG("return for interrupt after suspend...  ");
 			continue;
 		}
+		disable_irq(touch_irq);
 
 		ret = gtp_i2c_read(i2c_client_point, point_data, 12);
 

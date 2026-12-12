@@ -13,6 +13,15 @@
 
 #include "yt5760b_adau1701.h"
 
+#ifdef CONFIG_YT5760B_ACC_TOUCH
+#include <linux/yt5760b_touch.h>
+#include <mt-plat/upmu_common.h>
+
+#define XY_ACC_POWER_ON _IOWR('U', 0x7c, int)
+#define XY_ACC_POWER_OFF _IOWR('U', 0x7f, int)
+#define XY_ACC_STATE _IOWR('U', 0x82, int)
+#endif
+
 #define XY_AMP_ON  _IOW('U', 0x55, int)
 #define XY_AMP_OFF _IOW('U', 0x56, int)
 #define XY_MUTE_ON _IOW('U', 0x69, int)
@@ -65,6 +74,27 @@ out:
 	return ret;
 }
 
+#ifdef CONFIG_YT5760B_ACC_TOUCH
+static int xyauto_acc_power(struct device *dev, bool on)
+{
+	unsigned int power_ret, home_ret;
+
+	/* Factory ACC power-off gates touch; ACC_STATE(1) opens it again. */
+	if (!on)
+		yt5760b_touch_set_acc(false);
+
+	power_ret = pmic_set_register_value(PMIC_RG_PWRKEY_RST_EN, 0);
+	home_ret = pmic_set_register_value(PMIC_RG_HOMEKEY_RST_EN, 0);
+	if (power_ret || home_ret) {
+		dev_warn(dev, "ACC power on=%d PMIC write failed: power=%u home=%u\n",
+			 on, power_ret, home_ret);
+		return -EIO;
+	}
+	dev_info(dev, "ACC power on=%d: PMIC long-press reset disabled\n", on);
+	return 0;
+}
+#endif
+
 static long xyauto_gpio_ioctl(struct file *file, unsigned int cmd,
 			      unsigned long arg)
 {
@@ -74,6 +104,11 @@ static long xyauto_gpio_ioctl(struct file *file, unsigned int cmd,
 	static const char panel_name[] = "unknown";
 
 	BUILD_BUG_ON(XY_GET_MIPI_IC_NAME != 0xc0405589U);
+#ifdef CONFIG_YT5760B_ACC_TOUCH
+	BUILD_BUG_ON(XY_ACC_POWER_ON != 0xc004557cU);
+	BUILD_BUG_ON(XY_ACC_POWER_OFF != 0xc004557fU);
+	BUILD_BUG_ON(XY_ACC_STATE != 0xc0045582U);
+#endif
 	if (IS_ENABLED(CONFIG_YT5760B_ADAU1701_AUDIO)) {
 		if (cmd == XY_AMP_ON || cmd == XY_AMP_OFF)
 			return xyauto_amp_request(file, cmd);
@@ -81,6 +116,26 @@ static long xyauto_gpio_ioctl(struct file *file, unsigned int cmd,
 		if (cmd == XY_MUTE_ON || cmd == XY_MUTE_OFF)
 			return yt5760b_adau1701_set_android_mute(cmd == XY_MUTE_ON);
 	}
+
+#ifdef CONFIG_YT5760B_ACC_TOUCH
+	if (cmd == XY_ACC_POWER_ON || cmd == XY_ACC_POWER_OFF) {
+		struct miscdevice *misc = file->private_data;
+
+		return xyauto_acc_power(misc->this_device, cmd == XY_ACC_POWER_ON);
+	}
+	if (cmd == XY_ACC_STATE) {
+		struct miscdevice *misc = file->private_data;
+		int on;
+
+		if (copy_from_user(&on, (void __user *)arg, sizeof(on)))
+			return -EFAULT;
+		if (on != 0 && on != 1)
+			return -EINVAL;
+		yt5760b_touch_set_acc(on);
+		dev_info(misc->this_device, "ACC state on=%d\n", on);
+		return 0;
+	}
+#endif
 	if (cmd != XY_GET_MIPI_IC_NAME)
 		return -ENOTTY;
 
