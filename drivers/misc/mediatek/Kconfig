@@ -533,6 +533,14 @@ config YT5760B_GT915_LVDS_720P
 	  Select the measured touch range and factory LVDS link selection
 	  for the XYAuto YT5760B 2 GB unit fitted with this panel.
 
+config YT5760B_ACC_WAKE_GUARD
+	bool "Check the YT5760B PMIC wake interrupt before deep suspend"
+	depends on MACH_AC8257 && PINCTRL_AC8257 && SUSPEND
+	help
+	  Abort platform suspend if the PMIC wake interrupt is already
+	  pending. The interrupt will be handled when the kernel unwinds
+	  suspend and re-enables interrupts.
+
 config YT5760B_ARM64_BOOT_STAGES
 	bool "YT5760B ARM64 early boot stage records"
 	depends on YT5760B_GT915_LVDS_720P && ARM64_4K_PAGES && ARM64_VA_BITS_39 && PSTORE_RAM=y
