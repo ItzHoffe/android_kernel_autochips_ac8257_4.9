@@ -72,6 +72,8 @@ The compressed kernel is written to `out-yt5760b/arch/arm64/boot/Image.gz`. The 
 
 ## Open items
 
+- **Startup performance.** Test the boot image with verbose logging reduced and compare device discovery, filesystem checks and mounting, and total boot time with the current V7 build.
+- **Modem shutdown on ACC OFF.** On stock XYAuto with V7, test with LibreHU Service's incoming-call helper disabled. Check that Android receives `EVENT_MODEM_POWER_OFF_DONE` promptly and that stock incoming calls still ring on units with a SIM. See [Startup and ACC OFF timings](#startup-and-acc-off-timings) for both tests.
 - **Goodix touch on ACC wake.** The short-cycle and full-sleep checks for the dedicated touch wake branch are still pending. The controller at I²C address `0x5d` has logged timeouts around ACC OFF.
 - **PMIC restart.** The factory-style restart fix still needs a normal XYAuto reboot test.
 - **ZLink.** Accessory setup still reports I²C timeouts on bus 2. Wireless Android Auto remains under investigation.
