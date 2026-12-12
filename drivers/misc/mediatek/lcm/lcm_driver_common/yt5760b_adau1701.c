@@ -13,6 +13,8 @@
 #include <linux/workqueue.h>
 #include <asm/unaligned.h>
 
+#include "yt5760b_adau1701.h"
+
 #define PROFILE "yt5760b-adau1701.bin"
 #define UNITY 0x00800000
 /* Stock waits 5400 ticks at 300 Hz before loading the profile. */
@@ -22,7 +24,7 @@ static struct i2c_client *dsp;
 static struct pinctrl *pins;
 static int amp;
 static u32 gain;
-static bool have_gain, muted, ready, reload_failed;
+static bool have_gain, muted, android_muted, ready, reload_failed;
 static bool init_pending, power_prepared, suspended, digital_override;
 static void dsp_cold_work(struct work_struct *work);
 static DECLARE_DELAYED_WORK(cold_work, dsp_cold_work);
@@ -95,10 +97,40 @@ static int set_route(unsigned int n)
 	return ret;
 }
 
+static bool output_muted(void)
+{
+	return muted || android_muted;
+}
+
 static void update_amp(void)
 {
 	gpio_set_value_cansleep(amp, ready && !suspended && !reload_failed &&
-				     have_gain && !muted);
+				     have_gain && !output_muted());
+}
+
+/* Call with dsp_lock held. Keep the amp off if the DSP write fails. */
+static int apply_mute(void)
+{
+	int ret;
+
+	gpio_set_value_cansleep(amp, 0);
+	ret = load_gain(10, output_muted() ? 0 : gain, true);
+	if (!ret)
+		update_amp();
+	return ret;
+}
+
+int yt5760b_adau1701_set_android_mute(bool mute)
+{
+	int ret = 0;
+
+	mutex_lock(&dsp_lock);
+	android_muted = mute;
+	/* Cold initialization and resume apply the latest mute state. */
+	if (ready && !suspended && !reload_failed)
+		ret = apply_mute();
+	mutex_unlock(&dsp_lock);
+	return ret;
 }
 
 static int program_profile(void)
@@ -126,7 +158,7 @@ static int program_profile(void)
 	ret = set_route(route);
 	if (!ret) {
 		probe_step = "initial gain";
-		ret = load_gain(10, muted ? 0 : gain, true);
+		ret = load_gain(10, output_muted() ? 0 : gain, true);
 	}
 	return ret;
 }
@@ -217,7 +249,7 @@ static ssize_t dsp_write(struct file *file, const char __user *buf, size_t size,
 	else if (init_pending)
 		ret = 0;
 	else
-		ret = load_gain(10, muted ? 0 : value, true);
+		ret = load_gain(10, output_muted() ? 0 : value, true);
 	if (!ret) {
 		gain = value;
 		have_gain = true;
@@ -273,7 +305,7 @@ static long dsp_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 				probe_step, last_reg, ret);
 		else
 			dev_info_ratelimited(&dsp->dev, "profile 4 reloaded route=%#x gain=%#x muted=%d\n",
-					     route, gain, muted);
+					     route, gain, output_muted());
 		break;
 	case 0x65: case 0x6b: case 0x6c: case 0x6d: case 0x6e:
 		ret = set_route(n);
@@ -284,11 +316,8 @@ static long dsp_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		ret = input_gain(4, true);
 		break;
 	case 0x67: case 0x68:
-		gpio_set_value_cansleep(amp, 0);
 		muted = n == 0x67;
-		ret = load_gain(10, muted ? 0 : gain, true);
-		if (!ret)
-			update_amp();
+		ret = apply_mute();
 		break;
 	default:
 		ret = -ENOTTY;

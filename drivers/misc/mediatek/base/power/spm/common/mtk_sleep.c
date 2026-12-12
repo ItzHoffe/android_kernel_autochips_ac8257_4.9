@@ -17,6 +17,7 @@
 #include <linux/spinlock.h>
 #include <linux/suspend.h>
 #include <linux/console.h>
+#include <linux/irqchip/mtk-eint.h>
 
 #include <mtk_sleep_internal.h>
 #include <mtk_spm_internal.h> /* mtk_idle_cond_check */
@@ -233,7 +234,18 @@ static int slp_suspend_ops_enter(suspend_state_t state)
 #endif  //CONFIG_ATC_AOSP_ENHANCEMENT
 		mtk_suspend_cond_info();
 
-		slp_wake_reason = spm_go_to_sleep();
+#ifdef CONFIG_YT5760B_ACC_WAKE_GUARD
+		/* EINT 144 is the PMIC wake line on the YT5760B. */
+		if (mtk_eint_wake_pending(144)) {
+			pr_info("[SLP] YT5760B: pending PMIC wake, aborting suspend\n");
+			pm_system_wakeup();
+		}
+		/* A wake can arrive after the PM core's syscore check. */
+		if (pm_wakeup_pending())
+			ret = -EBUSY;
+#endif
+		if (!ret)
+			slp_wake_reason = spm_go_to_sleep();
 #ifndef CONFIG_ATC_AOSP_ENHANCEMENT
 	}
 #endif  //CONFIG_ATC_AOSP_ENHANCEMENT

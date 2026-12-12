@@ -11,8 +11,12 @@
 #include <linux/sched.h>
 #include <linux/of_gpio.h>
 
+#include "yt5760b_adau1701.h"
+
 #define XY_AMP_ON  _IOW('U', 0x55, int)
 #define XY_AMP_OFF _IOW('U', 0x56, int)
+#define XY_MUTE_ON _IOW('U', 0x69, int)
+#define XY_MUTE_OFF _IOW('U', 0x6a, int)
 #define XY_GET_MIPI_IC_NAME _IOWR('U', 0x89, char[64])
 
 /* Keep the factory amp_ctrl line separate from the DSP mute GPIO. */
@@ -70,9 +74,13 @@ static long xyauto_gpio_ioctl(struct file *file, unsigned int cmd,
 	static const char panel_name[] = "unknown";
 
 	BUILD_BUG_ON(XY_GET_MIPI_IC_NAME != 0xc0405589U);
-	if (IS_ENABLED(CONFIG_YT5760B_ADAU1701_AUDIO) &&
-	    (cmd == XY_AMP_ON || cmd == XY_AMP_OFF))
-		return xyauto_amp_request(file, cmd);
+	if (IS_ENABLED(CONFIG_YT5760B_ADAU1701_AUDIO)) {
+		if (cmd == XY_AMP_ON || cmd == XY_AMP_OFF)
+			return xyauto_amp_request(file, cmd);
+		/* libSerial_key selects mute state with the command number. */
+		if (cmd == XY_MUTE_ON || cmd == XY_MUTE_OFF)
+			return yt5760b_adau1701_set_android_mute(cmd == XY_MUTE_ON);
+	}
 	if (cmd != XY_GET_MIPI_IC_NAME)
 		return -ENOTTY;
 
