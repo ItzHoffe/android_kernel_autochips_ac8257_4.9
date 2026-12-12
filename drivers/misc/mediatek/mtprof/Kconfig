@@ -8,6 +8,13 @@ config MTPROF
 
 if MTPROF
 
+config MTK_BOOTPROF_ONLY
+	bool "Build only the MediaTek boot profiler"
+	help
+	  Provide /proc/bootprof without the legacy task and signal debugger.
+
+if !MTK_BOOTPROF_ONLY
+
 config MTK_SCHED_MONITOR
 	bool "mt scheduler monitor"
 	default n
@@ -54,4 +61,5 @@ config MTK_RCU_MONITOR
 	  Record all call_rcu callback information and invoke rcu callback information.
 	  Say Y here to enable rt throttle
 	  monitor. If you are not sure about whether to enable it or not, please set n.
+endif # !MTK_BOOTPROF_ONLY
 endif # MTPROF
