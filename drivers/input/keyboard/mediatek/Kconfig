@@ -6,6 +6,13 @@ config KEYBOARD_MTK
 	  To compile this driver as a module, choose M here: the
 	  module will be called mtk-kpd.
 
+config YT5760B_DISABLE_NORMAL_LONG_PRESS_RESET
+	bool "Disable PMIC long-press reset for normal YT5760B boots"
+	depends on KEYBOARD_MTK && MTK_PMIC_NEW_ARCH
+	help
+	  Match factory XYAuto Android on the YT5760B by disabling the
+	  PMIC power-key and home-key long-press reset in normal boot mode.
+
 config ONEKEY_REBOOT_NORMAL_MODE
 	bool "Long press reboot by Powerkey only on normal mode"
 	default n

@@ -59,6 +59,21 @@ void kpd_get_keymap_state(u16 state[])
 void long_press_reboot_function_setting(void)
 {
 #ifdef CONFIG_MTK_PMIC_NEW_ARCH /*for pmic not ready*/
+	unsigned int power_ret, home_ret;
+
+	if (IS_ENABLED(CONFIG_YT5760B_DISABLE_NORMAL_LONG_PRESS_RESET) &&
+	    get_boot_mode() == NORMAL_BOOT) {
+		/* Factory XYAuto clears both PMIC reset enables at Android startup. */
+		power_ret = pmic_set_register_value(PMIC_RG_PWRKEY_RST_EN, 0);
+		home_ret = pmic_set_register_value(PMIC_RG_HOMEKEY_RST_EN, 0);
+		if (power_ret || home_ret)
+			pr_warn("YT5760B: PMIC long-press reset setup failed: power=%u home=%u\n",
+				power_ret, home_ret);
+		else
+			pr_info("YT5760B: PMIC power-key and home-key long-press reset disabled\n");
+		return;
+	}
+
 	if (kpd_enable_lprst && get_boot_mode() == NORMAL_BOOT) {
 		kpd_info("Normal Boot long press reboot selection\n");
 #ifdef CONFIG_KPD_PMIC_LPRST_TD
