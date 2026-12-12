@@ -4,11 +4,13 @@
 #include <linux/firmware.h>
 #include <linux/gpio.h>
 #include <linux/i2c.h>
+#include <linux/jiffies.h>
 #include <linux/miscdevice.h>
 #include <linux/module.h>
 #include <linux/of_gpio.h>
 #include <linux/of_platform.h>
 #include <linux/pinctrl/consumer.h>
+#include <linux/sched.h>
 #include <linux/uaccess.h>
 #include <linux/workqueue.h>
 #include <asm/unaligned.h>
@@ -19,12 +21,16 @@
 #define UNITY 0x00800000
 /* Stock waits 5400 ticks at 300 Hz before loading the profile. */
 #define COLD_SETTLE_MS 18000
+#define ANDROID_MUTE_PAIR_MS 100
 static DEFINE_MUTEX(dsp_lock);
 static struct i2c_client *dsp;
 static struct pinctrl *pins;
 static int amp;
 static u32 gain;
 static bool have_gain, muted, android_muted, ready, reload_failed;
+static pid_t mute_pair_pid;
+static u64 mute_pair_start;
+static unsigned long mute_pair_deadline;
 static bool init_pending, power_prepared, suspended, digital_override;
 static void dsp_cold_work(struct work_struct *work);
 static DECLARE_DELAYED_WORK(cold_work, dsp_cold_work);
@@ -97,6 +103,20 @@ static int set_route(unsigned int n)
 	return ret;
 }
 
+/*
+ * XYAuto sends DSP mute immediately after Android mute in the same
+ * system_server thread, but sends only Android unmute after ACC wake.
+ * Consume that one duplicate without changing a pre-existing DSP mute.
+ */
+static void set_dsp_mute(bool mute)
+{
+	if (!mute || !android_muted || mute_pair_pid != current->pid ||
+	    mute_pair_start != current->start_time ||
+	    !time_before(jiffies, mute_pair_deadline))
+		muted = mute;
+	mute_pair_pid = 0;
+}
+
 static bool output_muted(void)
 {
 	return muted || android_muted;
@@ -122,13 +142,21 @@ static int apply_mute(void)
 
 int yt5760b_adau1701_set_android_mute(bool mute)
 {
+	bool starting_mute;
 	int ret = 0;
 
 	mutex_lock(&dsp_lock);
+	starting_mute = mute && !android_muted;
 	android_muted = mute;
+	mute_pair_pid = 0;
 	/* Cold initialization and resume apply the latest mute state. */
 	if (ready && !suspended && !reload_failed)
 		ret = apply_mute();
+	if (starting_mute && !ret) {
+		mute_pair_pid = current->pid;
+		mute_pair_start = current->start_time;
+		mute_pair_deadline = jiffies + msecs_to_jiffies(ANDROID_MUTE_PAIR_MS);
+	}
 	mutex_unlock(&dsp_lock);
 	return ret;
 }
@@ -284,7 +312,7 @@ static long dsp_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 			digital_override = true;
 			break;
 		case 0x67: case 0x68:
-			muted = n == 0x67;
+			set_dsp_mute(n == 0x67);
 			break;
 		default:
 			ret = -ENOTTY;
@@ -316,7 +344,7 @@ static long dsp_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		ret = input_gain(4, true);
 		break;
 	case 0x67: case 0x68:
-		muted = n == 0x67;
+		set_dsp_mute(n == 0x67);
 		ret = apply_mute();
 		break;
 	default:
@@ -433,6 +461,7 @@ static int dsp_suspend(struct device *dev)
 	mutex_lock(&dsp_lock);
 	suspended = true;
 	ready = power_prepared = false;
+	mute_pair_pid = 0;
 	update_amp();
 	mutex_unlock(&dsp_lock);
 	cancel_delayed_work_sync(&cold_work);
