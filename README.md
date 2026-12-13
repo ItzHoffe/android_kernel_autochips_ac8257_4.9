@@ -20,14 +20,24 @@ The [original LibreHU Jancar UJC201 README](https://github.com/LibreHU/android_k
 
 The saved stock XYAuto 1.80.3 boot completed in **20.2 seconds**. The V7 DSP wake build at `43846d66d` completed in **39.7 seconds**. Both measurements run from Linux kernel start to Android setting `sys.boot_completed=1`.
 
-| Phase | Stock | V7 |
+| Phase | Stock XYAuto 1.80.3 | V7 DSP wake build |
 | --- | ---: | ---: |
 | Device discovery (`ueventd`) | 0.6 s | 4.1 s |
 | Filesystem checks and mounting (`mount_all`) | 0.5 s | 3.7 s |
 | Mount finished to Zygote start | 1.0 s | 5.1 s |
 | Zygote start to Android boot complete | 13.8 s | 21.0 s |
 
-Both boots checked the same seven partitions. V7 reported a clean userdata filesystem and negotiated HS400 eMMC. V7's boot header adds `initcall_debug=1` and `loglevel=8`, and the saved trace includes 921 initcall completion messages. A boot-only test image removes those two options while keeping the same kernel, ramdisk and device tree. Its startup timings still need to be measured on the unit.
+Both saved boots checked the same seven partitions. The V7 DSP wake build reported a clean userdata filesystem and negotiated HS400 eMMC.
+
+A separate test used normal Android reboots. Removing `initcall_debug=1` and `loglevel=8` changed boot completion from **46.1 to 46.0 seconds**. Both runs replayed the `/data` ext4 journal and ran a full filesystem check. The next test kept the reduced logging settings and released the KernelSU directory observer's mount references after installing its inode watches.
+
+| Phase | V7 with reduced logging | V7 with the `/data` unmount fix |
+| --- | ---: | ---: |
+| Device discovery (`ueventd`) | 3.8 s | 3.6 s |
+| Filesystem checks and mounting (`mount_all`) | 13.2 s | 4.6 s |
+| Kernel start to Android boot complete | 46.0 s | 36.7 s |
+
+On the tested reboot, Android unmounted `/data` successfully. On the next boot, `e2fsck` reported `data: clean` and skipped the full scan. The figures come from one normal reboot per image, using the same display test baseline and boot arguments for the two columns above. The earlier stock and V7 DSP wake figures are historical measurements.
 
 On **ACC OFF**, stock Android completed its modem power-off request in **0.33–0.35 seconds**. During one V7 cycle, the modem accepted `AT+EPOF` in **0.14 seconds**, while Android hit its radio wakelock timeout about **60.6 seconds** after requesting shutdown. Just before the request, LibreHU Service's incoming-call helper registered over the stock MediaTek radio callbacks. The helper discards solicited responses, leaving four Android requests pending. This is separate from the verified ACC wake fix above.
 
@@ -72,7 +82,6 @@ The compressed kernel is written to `out-yt5760b/arch/arm64/boot/Image.gz`. The 
 
 ## Open items
 
-- **Startup performance.** Test the boot image with verbose logging reduced and compare device discovery, filesystem checks and mounting, and total boot time with the current V7 build.
 - **Display haze after ACC ON.** A dropdown reboot restores a clear picture. The saved stock trace shows GPIO 153 and 171 steps absent from V7's panel resume sequence. Validate the stock-derived sequence on the `yt5760b-4.19.325-panel-acc-test` branch through a short ACC cycle and a wake from deep sleep.
 - **Goodix touch on ACC wake.** The short-cycle and full-sleep checks for the dedicated touch wake branch are still pending. The controller at I²C address `0x5d` has logged timeouts around ACC OFF.
 - **PMIC restart.** The factory-style restart fix still needs a normal XYAuto reboot test.
