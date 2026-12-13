@@ -31,6 +31,7 @@
 #include <linux/gpio/consumer.h>
 #include "lcm_drv.h"
 #include "ddp_hal.h"
+#include "ddp_pwm.h"
 #include "lcm_driver_common.h"
 #include "lcm_i2c_interface.h"
 #include <linux/of.h>
@@ -2534,6 +2535,7 @@ static bool yt5760b_lvds_profile(void)
 static void yt5760b_release_backlight(struct work_struct *work)
 {
 	gpiod_set_value_cansleep(yt5760b_bl_hold, 0);
+	disp_pwm_yt5760b_end_wake();
 	LCM_DRIVER_INFO("YT5760B released backlight hold\n");
 }
 
@@ -2548,6 +2550,7 @@ static void yt5760b_hold_backlight(void)
 
 	/* A short ACC cycle can suspend before the previous release runs. */
 	cancel_delayed_work_sync(&yt5760b_backlight_release);
+	disp_pwm_yt5760b_end_wake();
 	ret = gpiod_direction_output(yt5760b_bl_hold, 1);
 	if (ret) {
 		LCM_DRIVER_ERROR("YT5760B backlight hold failed: %d\n", ret);
@@ -3185,9 +3188,11 @@ static void lcm_resume(void)
 		ret = gpiod_direction_output(yt5760b_bl_hold, 1);
 		if (ret)
 			LCM_DRIVER_ERROR("YT5760B backlight hold failed: %d\n", ret);
-		else
+		else {
+			disp_pwm_yt5760b_begin_wake();
 			mod_delayed_work(system_wq, &yt5760b_backlight_release,
 					 msecs_to_jiffies(500));
+		}
 	}
 	LCM_DRIVER_INFO("leave\n");
 }

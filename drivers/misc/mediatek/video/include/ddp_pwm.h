@@ -24,6 +24,15 @@ enum disp_pwm_id_t {
 void disp_pwm_set_main(enum disp_pwm_id_t main);
 enum disp_pwm_id_t disp_pwm_get_main(void);
 
+#if defined(CONFIG_YT5760B_GT915_LVDS_720P) && \
+    !defined(CONFIG_FPGA_EARLY_PORTING) && !defined(CONFIG_MTK_FB_DUMMY)
+void disp_pwm_yt5760b_begin_wake(void);
+void disp_pwm_yt5760b_end_wake(void);
+#else
+static inline void disp_pwm_yt5760b_begin_wake(void) {}
+static inline void disp_pwm_yt5760b_end_wake(void) {}
+#endif
+
 int disp_pwm_is_enabled(enum disp_pwm_id_t id);
 
 int disp_pwm_set_backlight(enum disp_pwm_id_t id, int level_1024);
