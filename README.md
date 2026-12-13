@@ -31,7 +31,7 @@ Both boots checked the same seven partitions. V7 reported a clean userdata files
 
 On **ACC OFF**, stock Android completed its modem power-off request in **0.33–0.35 seconds**. During one V7 cycle, the modem accepted `AT+EPOF` in **0.14 seconds**, while Android hit its radio wakelock timeout about **60.6 seconds** after requesting shutdown. Just before the request, LibreHU Service's incoming-call helper registered over the stock MediaTek radio callbacks. The helper discards solicited responses, leaving four Android requests pending. This is separate from the verified ACC wake fix above.
 
-The pending ACC OFF test turns **Let incoming calls ring** off in **LibreHU Service → Phone → 4G modem (MediaTek)** on stock XYAuto, then reboots once so the stock phone framework registers fresh callbacks. The test should confirm that `EVENT_MODEM_POWER_OFF_DONE` returns promptly and, on units with a SIM, check that incoming calls still ring through stock telephony. Restore the original switch position to roll back.
+On stock XYAuto with V7, turn **Let incoming calls ring** off in **LibreHU Service → Phone → 4G modem (MediaTek)**, then reboot once so the stock phone framework registers fresh callbacks. With the helper off, the tested YT5760B logged `EVENT_MODEM_POWER_OFF_DONE` **0.62 seconds** after requesting shutdown, entered deep sleep, and woke to XYAuto Home on the same boot. The unit had no active SIM, so stock cellular incoming calls remain unverified. Restore the original switch position and reboot to roll back the setting.
 
 ## Building the kernel
 
