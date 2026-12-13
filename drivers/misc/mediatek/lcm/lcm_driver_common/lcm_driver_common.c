@@ -28,6 +28,7 @@
 #include <linux/io.h>
 #include <linux/platform_device.h>
 #include <linux/gpio.h>
+#include <linux/gpio/consumer.h>
 #include "lcm_drv.h"
 #include "ddp_hal.h"
 #include "lcm_driver_common.h"
@@ -237,6 +238,8 @@ struct jac_mipi_setting_table {
 
 static unsigned int jac_lcm_enabled;
 static bool legacy_single_bridge;
+static struct gpio_desc *yt5760b_bl_hold;
+static struct gpio_desc *yt5760b_panel_pulse;
 static unsigned int jac_lcm_type;
 static unsigned int jac_lcd_power_delay;
 static unsigned int jac_mipi_cnt;
@@ -555,6 +558,33 @@ unsigned int get_crc_32(char *buf, unsigned int len)
 	return crc;
 }
 
+static void yt5760b_get_panel_power_gpios(struct device *dev)
+{
+	struct gpio_desc *hold, *pulse;
+
+	if (!IS_ENABLED(CONFIG_YT5760B_GT915_LVDS_720P) ||
+	    !of_find_property(dev->of_node, "xyauto,backlight-hold-gpios", NULL))
+		return;
+
+	hold = devm_gpiod_get(dev, "xyauto,backlight-hold", GPIOD_ASIS);
+	if (IS_ERR(hold)) {
+		dev_warn(dev, "YT5760B backlight hold GPIO unavailable: %ld\n",
+			 PTR_ERR(hold));
+		return;
+	}
+
+	pulse = devm_gpiod_get(dev, "xyauto,panel-pulse", GPIOD_ASIS);
+	if (IS_ERR(pulse)) {
+		dev_warn(dev, "YT5760B panel pulse GPIO unavailable: %ld\n",
+			 PTR_ERR(pulse));
+		devm_gpiod_put(dev, hold);
+		return;
+	}
+
+	yt5760b_bl_hold = hold;
+	yt5760b_panel_pulse = pulse;
+}
+
 int lcm_get_gpio_info(struct platform_device *pdev)
 {
 	struct device_node *bridge;
@@ -607,6 +637,7 @@ int lcm_get_gpio_info(struct platform_device *pdev)
 		if (of_device_is_available(bridge)) {
 			of_node_put(bridge);
 			legacy_single_bridge = true;
+			yt5760b_get_panel_power_gpios(&pdev->dev);
 			return 0;
 		}
 	}
@@ -2493,12 +2524,46 @@ static void lcm_valid_data_stop_early(void)
 	LCM_DRIVER_INFO("leave\n");
 }
 
+static bool yt5760b_lvds_profile(void)
+{
+	return IS_ENABLED(CONFIG_YT5760B_GT915_LVDS_720P) &&
+	       legacy_single_bridge && !jac_lcm_enabled &&
+	       panel_info.interface_type == INTERFACE_TYPE_LVDS && lvds_init.cnt;
+}
+
+static void yt5760b_release_backlight(struct work_struct *work)
+{
+	gpiod_set_value_cansleep(yt5760b_bl_hold, 0);
+	LCM_DRIVER_INFO("YT5760B released backlight hold\n");
+}
+
+static DECLARE_DELAYED_WORK(yt5760b_backlight_release, yt5760b_release_backlight);
+
+static void yt5760b_hold_backlight(void)
+{
+	int ret;
+
+	if (!yt5760b_lvds_profile() || !yt5760b_bl_hold)
+		return;
+
+	/* A short ACC cycle can suspend before the previous release runs. */
+	cancel_delayed_work_sync(&yt5760b_backlight_release);
+	ret = gpiod_direction_output(yt5760b_bl_hold, 1);
+	if (ret) {
+		LCM_DRIVER_ERROR("YT5760B backlight hold failed: %d\n", ret);
+		return;
+	}
+	LCM_DRIVER_INFO("YT5760B asserted backlight hold\n");
+	MDELAY(10);
+}
+
 /*this func is used for customizing LCM on power off sequence*/
 static void lcm_valid_data_stop_late(void)
 {
 	LCM_DRIVER_INFO("enter\n");
 
 	if ((INTERFACE_TYPE_LVDS == panel_info.interface_type) && (lvds_init.cnt)) {
+		yt5760b_hold_backlight();
 		lcm_gpio_output(LVDS_BRIDGE_IC_RESET_PIN, 0);
 		MDELAY(5);
 		/* LCM power off after LCM input valid data off, ask for LCM (BP101wx1-206) spec 9.0 T2*/
@@ -2506,6 +2571,8 @@ static void lcm_valid_data_stop_late(void)
 			/* jac_lcd_power_off_work powers the panel off */
 			lcm_gpio_output(LCM_POWER_EN_PIN, 0);
 		}
+		if (yt5760b_lvds_profile() && yt5760b_bl_hold)
+			MDELAY(10);
 	}
 	LCM_DRIVER_INFO("leave\n");
 }
@@ -3048,6 +3115,15 @@ static void lcm_suspend(void)
 {
 	LCM_DRIVER_INFO("enter\n");
 
+	if (yt5760b_lvds_profile() && yt5760b_bl_hold) {
+		/* XYAuto repeats the panel-off GPIO sequence in its suspend hook. */
+		yt5760b_hold_backlight();
+		lcm_gpio_output(LVDS_BRIDGE_IC_RESET_PIN, 0);
+		MDELAY(5);
+		lcm_gpio_output(LCM_POWER_EN_PIN, 0);
+		MDELAY(10);
+	}
+
 	if (INTERFACE_TYPE_MIPI == panel_info.interface_type) {
 		if (mipi_suspend.cnt) {
 			push_table(&mipi_suspend);
@@ -3076,17 +3152,43 @@ static void lcm_suspend(void)
 
 static void lcm_resume(void)
 {
+	bool panel_sequence = false;
+	int ret;
+
 	LCM_DRIVER_INFO("enter\n");
 	/* Stock XYAuto replays the LVDS reset and table before lcm_init.
 	 * The display core runs the valid-data hook once more at scanout.
 	 */
-	if (IS_ENABLED(CONFIG_YT5760B_GT915_LVDS_720P) &&
-	    legacy_single_bridge && !jac_lcm_enabled &&
-	    panel_info.interface_type == INTERFACE_TYPE_LVDS && lvds_init.cnt) {
+	if (yt5760b_lvds_profile()) {
 		lcm_valid_data_start_early();
-		MDELAY(10);
+		if (yt5760b_panel_pulse) {
+			/* Stock waits for panel power before driving GPIO 171. */
+			MDELAY(200);
+			ret = gpiod_direction_output(yt5760b_panel_pulse, 0);
+			if (ret) {
+				LCM_DRIVER_ERROR("YT5760B panel pulse failed: %d\n", ret);
+			} else {
+				MDELAY(50);
+				gpiod_set_value_cansleep(yt5760b_panel_pulse, 1);
+				MDELAY(20);
+				gpiod_set_value_cansleep(yt5760b_panel_pulse, 0);
+				MDELAY(120);
+				LCM_DRIVER_INFO("YT5760B completed panel power pulse\n");
+			}
+			panel_sequence = true;
+		} else {
+			MDELAY(10);
+		}
 	}
 	lcm_init();
+	if (panel_sequence) {
+		ret = gpiod_direction_output(yt5760b_bl_hold, 1);
+		if (ret)
+			LCM_DRIVER_ERROR("YT5760B backlight hold failed: %d\n", ret);
+		else
+			mod_delayed_work(system_wq, &yt5760b_backlight_release,
+					 msecs_to_jiffies(500));
+	}
 	LCM_DRIVER_INFO("leave\n");
 }
 
