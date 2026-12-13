@@ -80,10 +80,6 @@ The compressed kernel is written to `out-yt5760b/arch/arm64/boot/Image.gz`. The 
 - The [FPSGO](scripts/yt5760b/fpsgo-init.py) and [zram](scripts/yt5760b/zram-init.py) helpers produce separate vendor init file updates and check the original file hashes. Apply them only to the matching firmware.
 - Check the boot partition size on your unit. The tested unit has a 10 MiB boot partition. Keep verified backups of the installed boot image and any vendor files you plan to change. Validate the candidate and rollback hashes before installation. The reported tests kept `vbmeta` and `/data` intact.
 
-## Open items
-
-- **ZLink.** Accessory setup still reports I²C timeouts on bus 2. Wireless Android Auto remains under investigation.
-
 ## License
 
 See [COPYING](COPYING) and the license notices in the source files.
