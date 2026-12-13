@@ -2535,7 +2535,6 @@ static bool yt5760b_lvds_profile(void)
 static void yt5760b_release_backlight(struct work_struct *work)
 {
 	gpiod_set_value_cansleep(yt5760b_bl_hold, 0);
-	disp_pwm_yt5760b_end_wake();
 	LCM_DRIVER_INFO("YT5760B released backlight hold\n");
 }
 

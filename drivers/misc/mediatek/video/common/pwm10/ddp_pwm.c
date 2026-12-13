@@ -18,6 +18,7 @@
 #include <linux/of.h>
 #include <linux/of_address.h>
 #include <linux/atomic.h>
+#include <linux/jiffies.h>
 #include <linux/spinlock.h>
 /* #include <mach/mt_reg_base.h> */
 #include <ddp_clkmgr.h>
@@ -82,7 +83,11 @@ static atomic_t g_pwm_is_change_state[PWM_TOTAL_MODULE_NUM] = {
 
 #if defined(CONFIG_YT5760B_GT915_LVDS_720P) && \
     !defined(CONFIG_FPGA_EARLY_PORTING) && !defined(CONFIG_MTK_FB_DUMMY)
+/* The last XYAuto forced-light updates can follow the panel GPIO release. */
+#define YT5760B_PWM_WAKE_GRACE_MS 1500
+
 static DEFINE_SPINLOCK(yt5760b_pwm_wake_lock);
+static unsigned long yt5760b_pwm_wake_until;
 static bool yt5760b_pwm_waking;
 static int yt5760b_pwm_wake_level;
 
@@ -94,6 +99,7 @@ void disp_pwm_yt5760b_begin_wake(void)
 	spin_lock_irqsave(&yt5760b_pwm_wake_lock, flags);
 	level = atomic_read(&g_pwm_backlight[index_of_pwm(DISP_PWM0)]);
 	yt5760b_pwm_wake_level = level > 0 && level < 1023 ? level : 0;
+	yt5760b_pwm_wake_until = jiffies + msecs_to_jiffies(YT5760B_PWM_WAKE_GRACE_MS);
 	yt5760b_pwm_waking = true;
 	spin_unlock_irqrestore(&yt5760b_pwm_wake_lock, flags);
 }
@@ -113,6 +119,8 @@ static int disp_pwm_yt5760b_wake_level(int requested)
 	int level = requested;
 
 	spin_lock_irqsave(&yt5760b_pwm_wake_lock, flags);
+	if (yt5760b_pwm_waking && time_after_eq(jiffies, yt5760b_pwm_wake_until))
+		yt5760b_pwm_waking = false;
 	if (yt5760b_pwm_waking) {
 		/* XYAuto can send full scale over a valid level during unblank. */
 		if (requested == 1023 && yt5760b_pwm_wake_level > 0)
