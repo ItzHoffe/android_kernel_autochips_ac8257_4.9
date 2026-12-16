@@ -44,12 +44,46 @@ static bool acc_touch_on = true;
 #ifdef CONFIG_YT5760B_ACC_TOUCH
 /* ACC owns one IRQ-disable reference, independent of display suspend. */
 static unsigned int acc_touch_irq;
+#ifdef CONFIG_YT5760B_BEZEL_WAKE
+static bool yt5760b_blank_wake;
+static bool yt5760b_irq_wake_armed;
+
+bool yt5760b_touch_acc_on(void)
+{
+	return READ_ONCE(acc_touch_on);
+}
+
+static void yt5760b_update_irq_wake(void)
+{
+	bool enable = yt5760b_blank_wake && acc_touch_on;
+	int ret;
+
+	if (!acc_touch_irq || enable == yt5760b_irq_wake_armed)
+		return;
+	ret = irq_set_irq_wake(acc_touch_irq, enable);
+	if (ret)
+		pr_warn("YT5760B Goodix IRQ wake %d failed: %d\n", enable, ret);
+	else
+		yt5760b_irq_wake_armed = enable;
+}
+
+void yt5760b_touch_set_blank_wake(bool enable)
+{
+	mutex_lock(&i2c_access);
+	yt5760b_blank_wake = enable;
+	yt5760b_update_irq_wake();
+	mutex_unlock(&i2c_access);
+}
+#endif
 
 void yt5760b_touch_set_acc(bool on)
 {
 	mutex_lock(&i2c_access);
 	if (on != acc_touch_on) {
-		acc_touch_on = on;
+		WRITE_ONCE(acc_touch_on, on);
+#ifdef CONFIG_YT5760B_BEZEL_WAKE
+		yt5760b_update_irq_wake();
+#endif
 		if (acc_touch_irq) {
 			if (on)
 				enable_irq(acc_touch_irq);
@@ -1289,7 +1323,7 @@ static const struct {
 	int x, y;
 	unsigned short code;
 } yt_bezel_keys[] = {
-	{1080, 107, 583}, {1075, 167, KEY_HOMEPAGE}, {1080, 240, KEY_BACK},
+	{1080, 107, KEY_ASSISTANT}, {1075, 167, KEY_HOMEPAGE}, {1080, 240, KEY_BACK},
 	{1078, 309, 586}, {1077, 389, 587},
 };
 
@@ -1490,6 +1524,9 @@ static s32 tpd_i2c_probe(struct i2c_client *client, const struct i2c_device_id *
 	acc_touch_irq = touch_irq;
 	if (!acc_touch_on)
 		disable_irq(acc_touch_irq);
+#ifdef CONFIG_YT5760B_BEZEL_WAKE
+	yt5760b_update_irq_wake();
+#endif
 	mutex_unlock(&i2c_access);
 #endif
 	tpd_load_status = 1;
@@ -1521,6 +1558,11 @@ static int tpd_i2c_remove(struct i2c_client *client)
 #ifdef CONFIG_YT5760B_ACC_TOUCH
 	/* The devm IRQ teardown resets its disable depth. */
 	mutex_lock(&i2c_access);
+#ifdef CONFIG_YT5760B_BEZEL_WAKE
+	yt5760b_blank_wake = false;
+	yt5760b_update_irq_wake();
+	yt5760b_irq_wake_armed = false;
+#endif
 	acc_touch_irq = 0;
 	mutex_unlock(&i2c_access);
 #endif
@@ -1864,6 +1906,12 @@ static int touch_event_handler(void *unused)
 				input_w = coor_data[5] | coor_data[6] << 8;
 #ifdef CONFIG_YT5760B_GT915_LVDS_720P
 				key = yt_bezel_index(input_x, input_y);
+#ifdef CONFIG_YT5760B_BEZEL_WAKE
+				/* Ignore the main panel and other bezel keys while blank. */
+				if (yt5760b_blank_wake &&
+				    (key < 0 || yt_bezel_keys[key].code != KEY_ASSISTANT))
+					continue;
+#endif
 				if (key >= 0) {
 					keys |= BIT(key);
 					continue;

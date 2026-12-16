@@ -11,6 +11,7 @@
  * See http://www.gnu.org/licenses/gpl-2.0.html for more details.
  */
 #include <linux/moduleparam.h>
+#include <linux/yt5760b_touch.h>
 #include "tpd.h"
 #include <linux/slab.h>
 #include <linux/device.h>
@@ -381,7 +382,8 @@ int tpd_register_flag;
  * The touch IRQ is no wake-up source. mtk_tpd.sleep_on_blank=1 (command line, or the module parameter at run time)
  * brings back the sleep on blank of the stock.
  */
-static bool sleep_on_blank = !IS_ENABLED(CONFIG_JANCAR_SOLUTION);
+static bool sleep_on_blank = !IS_ENABLED(CONFIG_JANCAR_SOLUTION) &&
+			     !IS_ENABLED(CONFIG_YT5760B_BEZEL_WAKE);
 /* Screen off with the controller kept awake: reset it (sleep + wake-up) when the screen comes back. */
 static int tpd_kept_awake;
 module_param(sleep_on_blank, bool, 0644);
@@ -393,7 +395,11 @@ MODULE_PARM_DESC(sleep_on_blank, "put the touch controller to sleep while the sc
  */
 bool tpd_keeps_awake_on_blank(void)
 {
-	return !sleep_on_blank;
+#ifdef CONFIG_YT5760B_BEZEL_WAKE
+	if (!yt5760b_touch_acc_on())
+		return false;
+#endif
+	return !READ_ONCE(sleep_on_blank);
 }
 /* global variable definitions */
 struct tpd_device *tpd;
@@ -454,6 +460,9 @@ static int tpd_fb_notifier_callback(
 	switch (blank) {
 	case FB_BLANK_UNBLANK:
 		TPD_DMESG("LCD ON Notify\n");
+#ifdef CONFIG_YT5760B_BEZEL_WAKE
+		yt5760b_touch_set_blank_wake(false);
+#endif
 		if (g_tpd_drv && (tpd_suspend_flag || tpd_kept_awake)) {
 			err = queue_work(touch_resume_workqueue,
 						&touch_resume_work);
@@ -465,9 +474,12 @@ static int tpd_fb_notifier_callback(
 		break;
 	case FB_BLANK_POWERDOWN:
 		TPD_DMESG("LCD OFF Notify\n");
-		if (!sleep_on_blank && !tpd_suspend_flag) {
+		if (tpd_keeps_awake_on_blank() && !tpd_suspend_flag) {
 			cancel_work_sync(&touch_resume_work);
 			tpd_kept_awake = 1;
+#ifdef CONFIG_YT5760B_BEZEL_WAKE
+			yt5760b_touch_set_blank_wake(true);
+#endif
 			TPD_DMESG("touch kept awake (mtk_tpd.sleep_on_blank=0)\n");
 			break;
 		}

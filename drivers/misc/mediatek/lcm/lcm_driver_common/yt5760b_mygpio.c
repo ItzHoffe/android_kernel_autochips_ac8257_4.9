@@ -80,8 +80,12 @@ static int xyauto_acc_power(struct device *dev, bool on)
 	unsigned int power_ret, home_ret;
 
 	/* Factory ACC power-off gates touch; ACC_STATE(1) opens it again. */
-	if (!on)
+	if (!on) {
 		yt5760b_touch_set_acc(false);
+#ifdef CONFIG_YT5760B_BEZEL_WAKE
+		yt5760b_panel_acc_off();
+#endif
+	}
 
 	power_ret = pmic_set_register_value(PMIC_RG_PWRKEY_RST_EN, 0);
 	home_ret = pmic_set_register_value(PMIC_RG_HOMEKEY_RST_EN, 0);
@@ -132,6 +136,10 @@ static long xyauto_gpio_ioctl(struct file *file, unsigned int cmd,
 		if (on != 0 && on != 1)
 			return -EINVAL;
 		yt5760b_touch_set_acc(on);
+#ifdef CONFIG_YT5760B_BEZEL_WAKE
+		if (!on)
+			yt5760b_panel_acc_off();
+#endif
 		dev_info(misc->this_device, "ACC state on=%d\n", on);
 		return 0;
 	}

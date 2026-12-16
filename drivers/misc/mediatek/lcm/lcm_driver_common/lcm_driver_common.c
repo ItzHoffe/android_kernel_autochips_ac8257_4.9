@@ -42,6 +42,8 @@
 #include <linux/delay.h>
 #include <linux/workqueue.h>
 #include <linux/suspend.h>
+#include <linux/mutex.h>
+#include <linux/yt5760b_touch.h>
 #include "metazone.h"
 #include "metazone_ioctl.h"
 
@@ -2532,6 +2534,34 @@ static bool yt5760b_lvds_profile(void)
 	       panel_info.interface_type == INTERFACE_TYPE_LVDS && lvds_init.cnt;
 }
 
+#ifdef CONFIG_YT5760B_BEZEL_WAKE
+static DEFINE_MUTEX(yt5760b_panel_rail_lock);
+static bool yt5760b_panel_rail_held;
+
+void yt5760b_panel_acc_off(void)
+{
+	mutex_lock(&yt5760b_panel_rail_lock);
+	if (yt5760b_panel_rail_held) {
+		lcm_gpio_output(LCM_POWER_EN_PIN, 0);
+		yt5760b_panel_rail_held = false;
+	}
+	mutex_unlock(&yt5760b_panel_rail_lock);
+}
+#endif
+
+static void lcm_cut_panel_supply_on_blank(void)
+{
+#ifdef CONFIG_YT5760B_BEZEL_WAKE
+	mutex_lock(&yt5760b_panel_rail_lock);
+	yt5760b_panel_rail_held = yt5760b_lvds_profile() && tpd_keeps_awake_on_blank();
+	if (!yt5760b_panel_rail_held)
+		lcm_gpio_output(LCM_POWER_EN_PIN, 0);
+	mutex_unlock(&yt5760b_panel_rail_lock);
+#else
+	lcm_gpio_output(LCM_POWER_EN_PIN, 0);
+#endif
+}
+
 static void yt5760b_release_backlight(struct work_struct *work)
 {
 	gpiod_set_value_cansleep(yt5760b_bl_hold, 0);
@@ -2571,7 +2601,7 @@ static void lcm_valid_data_stop_late(void)
 		/* LCM power off after LCM input valid data off, ask for LCM (BP101wx1-206) spec 9.0 T2*/
 		if (!jac_lcm_enabled) {
 			/* jac_lcd_power_off_work powers the panel off */
-			lcm_gpio_output(LCM_POWER_EN_PIN, 0);
+			lcm_cut_panel_supply_on_blank();
 		}
 		if (yt5760b_lvds_profile() && yt5760b_bl_hold)
 			MDELAY(10);
@@ -3122,7 +3152,7 @@ static void lcm_suspend(void)
 		yt5760b_hold_backlight();
 		lcm_gpio_output(LVDS_BRIDGE_IC_RESET_PIN, 0);
 		MDELAY(5);
-		lcm_gpio_output(LCM_POWER_EN_PIN, 0);
+		lcm_cut_panel_supply_on_blank();
 		MDELAY(10);
 	}
 
@@ -3162,6 +3192,11 @@ static void lcm_resume(void)
 	 * The display core runs the valid-data hook once more at scanout.
 	 */
 	if (yt5760b_lvds_profile()) {
+#ifdef CONFIG_YT5760B_BEZEL_WAKE
+		mutex_lock(&yt5760b_panel_rail_lock);
+		yt5760b_panel_rail_held = false;
+		mutex_unlock(&yt5760b_panel_rail_lock);
+#endif
 		lcm_valid_data_start_early();
 		if (yt5760b_panel_pulse) {
 			/* Stock waits for panel power before driving GPIO 171. */

@@ -548,6 +548,14 @@ config YT5760B_ACC_TOUCH
 	help
 	  Handle the factory XYAuto Android ignition requests through /dev/mygpio.
 
+config YT5760B_BEZEL_WAKE
+	bool "Wake the YT5760B display from the Goodix bezel Power key"
+	depends on YT5760B_ACC_TOUCH && SUSPEND
+	help
+	  Keep the shared panel and touchscreen supply on with the display
+	  blank while ACC is on, and arm the Goodix external interrupt as a
+	  wake source. Restore the normal power-off behavior on ACC off.
+
 config YT5760B_ARM64_BOOT_STAGES
 	bool "YT5760B ARM64 early boot stage records"
 	depends on YT5760B_GT915_LVDS_720P && ARM64_4K_PAGES && ARM64_VA_BITS_39 && PSTORE_RAM=y
