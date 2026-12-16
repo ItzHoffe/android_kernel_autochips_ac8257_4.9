@@ -1,0 +1,9 @@
+LIBSYNC {
+    global:
+        sync_wait;
+        sync_merge;
+        sync_file_info;
+        sync_file_info_free;
+    local:
+        *;
+};

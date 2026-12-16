@@ -1,0 +1,3 @@
+on early-init
+    mount overlay overlay /vendor ro lowerdir=/odm/yt5760b-gpu:/vendor
+    write /dev/kmsg "<5>YT5760B-L17: DDK 1.11 EGL overlay mount attempted"
