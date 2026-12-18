@@ -13,6 +13,7 @@
 #include <linux/sched.h>
 #include <linux/uaccess.h>
 #include <linux/workqueue.h>
+#include <linux/yt5760b_i2s.h>
 #include <asm/unaligned.h>
 
 #include "yt5760b_adau1701.h"
@@ -34,7 +35,7 @@ static unsigned long mute_pair_deadline;
 static bool init_pending, power_prepared, suspended, digital_override;
 /* Shared by cold programming and resume, serialized by dsp_lock. */
 static const unsigned int retry_ms[] = { 250, 1000, 3000, COLD_SETTLE_MS };
-static unsigned int retries, profile_packet;
+static unsigned int retries, profile_packet, i2s_waits;
 static bool resuming, transfer_nack;
 static void dsp_cold_work(struct work_struct *work);
 static DECLARE_DELAYED_WORK(cold_work, dsp_cold_work);
@@ -198,6 +199,22 @@ static int program_profile(void)
 	return ret;
 }
 
+/* XYAuto selects audi2s1-mode1 from its mixer. Without that caller,
+ * GPIO25-28 can stay on JTAG even with the correct APLL divider.
+ * Select MCK/BCK/LRCK/DO before reset and again after cold settling.
+ */
+static int prepare_dsp_clock(void)
+{
+	int ret;
+
+	probe_step = "I2S1 pinctrl";
+	ret = yt5760b_dsp_select_i2s1();
+	if (!ret)
+		dev_info(&dsp->dev, "R21 DSP selected audi2s1-mode1 %s\n",
+			 resuming ? "resume" : "cold");
+	return ret;
+}
+
 static int power_up_dsp(void)
 {
 	int ret;
@@ -284,6 +301,17 @@ static void dsp_cold_work(struct work_struct *work)
 	mutex_lock(&dsp_lock);
 	if (!init_pending || suspended)
 		goto out;
+	ret = prepare_dsp_clock();
+	if (ret == -EAGAIN && !resuming && i2s_waits < 50) {
+		i2s_waits++;
+		strscpy(probe_report, "waiting for DL1 I2S1", sizeof(probe_report));
+		schedule_delayed_work(&cold_work, msecs_to_jiffies(100));
+		goto out;
+	}
+	if (ret) {
+		init_failure(ret);
+		goto out;
+	}
 	/* Repeated address NACKs at packet zero survived a warm reset on
 	 * R19. On this board only, cycle the DSP enable once before the
 	 * last two attempts. Keep the amp muted until full profile replay.
@@ -469,7 +497,7 @@ static int attach_dsp(struct i2c_client *client, const struct i2c_device_id *id)
 		goto put_pins;
 	mutex_lock(&dsp_lock);
 	dsp = client;
-	retries = profile_packet = 0;
+	retries = profile_packet = i2s_waits = 0;
 	resuming = false;
 	route = 0x6b;
 	have_gain = muted = reload_failed = false;
@@ -547,7 +575,9 @@ static int dsp_resume(struct device *dev)
 	} else {
 		resuming = true;
 		retries = profile_packet = 0;
-		ret = power_up_dsp();
+		ret = prepare_dsp_clock();
+		if (!ret)
+			ret = power_up_dsp();
 		if (ret) {
 			init_failure(ret);
 		} else {

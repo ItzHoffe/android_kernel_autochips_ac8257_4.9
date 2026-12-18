@@ -47,6 +47,7 @@
  *                E X T E R N A L   R E F E R E N C E S
  *****************************************************************************/
 #include "mtk-auddrv-gpio.h"
+#include <linux/yt5760b_i2s.h>
 #include <linux/gpio.h>
 #include <linux/pinctrl/consumer.h>
 
@@ -161,6 +162,10 @@ static unsigned int extbuck_fan53526_exist;
 
 static DEFINE_MUTEX(gpio_request_mutex);
 
+#ifdef CONFIG_YT5760B_ADAU1701_AUDIO
+static bool yt_i2s_probed;
+#endif
+
 void AudDrv_GPIO_probe(void *dev)
 {
 #if 1
@@ -206,6 +211,10 @@ void AudDrv_GPIO_probe(void *dev)
 			aud_gpios[i].gpio_prepare = true;
 		}
 	}
+#ifdef CONFIG_YT5760B_ADAU1701_AUDIO
+	/* The DSP I2C device can probe before DL1 has resolved its states. */
+	smp_store_release(&yt_i2s_probed, true);
+#endif
 #endif
 }
 
@@ -461,6 +470,24 @@ int AudDrv_GPIO_PMIC_Select(int bEnable)
 #endif
 	return retval;
 }
+
+#ifdef CONFIG_YT5760B_ADAU1701_AUDIO
+/* Same owner and lock as the Audio_I2S1_Setting mixer control. Unlike
+ * the optional control, the DSP must fail closed on a missing state.
+ */
+int yt5760b_dsp_select_i2s1(void)
+{
+	int ret;
+
+	if (!smp_load_acquire(&yt_i2s_probed))
+		return -EAGAIN;
+
+	mutex_lock(&gpio_request_mutex);
+	ret = AudDrv_GPIO_Select(GPIO_I2S_MODE1);
+	mutex_unlock(&gpio_request_mutex);
+	return ret;
+}
+#endif
 
 int AudDrv_GPIO_I2S_Select(int bEnable)
 {
