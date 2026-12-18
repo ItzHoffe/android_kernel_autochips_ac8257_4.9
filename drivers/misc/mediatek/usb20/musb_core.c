@@ -217,6 +217,24 @@ bool polling_vbus;
 
 #ifdef CONFIG_ATC_AOSP_ENHANCEMENT
 bool musb_resume_flag = false;
+
+#ifdef CONFIG_YT5760B_BEZEL_WAKE
+/* USB0 is a singleton. Serialize recovery with the driver's role work. */
+static bool yt_usb_paused;
+static bool yt_usb_restarting;
+static void yt_usb_recover(struct work_struct *work);
+static DECLARE_DELAYED_WORK(yt_usb_check, yt_usb_recover);
+
+static void yt_usb_quiesce(struct musb *musb)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&musb->lock, flags);
+	yt_usb_paused = true;
+	spin_unlock_irqrestore(&musb->lock, flags);
+	cancel_delayed_work_sync(&yt_usb_check);
+}
+#endif
 #endif
 
 static struct kobject *musb_kobj;
@@ -1448,7 +1466,7 @@ void musb_start(struct musb *musb)
 			set_usb_phy_mode(PHY_DEV_ACTIVE);
 			musb_writeb(regs, MUSB_FADDR, 0);
 			musb_writeb(regs, MUSB_DEVCTL, MUSB_DEVCTL_SESSION);
-			DBG(0, "R15 USB0 device devctl=%02x->%02x softconn=%d\n",
+			DBG(0, "R16 USB0 device devctl=%02x->%02x softconn=%d\n",
 			    before, musb_readb(regs, MUSB_DEVCTL), musb->softconnect);
 		}
 
@@ -1510,6 +1528,14 @@ void musb_start(struct musb *musb)
 
 #ifdef CONFIG_ATC_AOSP_ENHANCEMENT
 	musb->role_switch_state = 0;
+#ifdef CONFIG_YT5760B_BEZEL_WAKE
+	/* Allow initial enumeration and the normal resume replug to settle. */
+	if (!musb->is_host && musb->softconnect && musb->st_wq &&
+	    !yt_usb_paused && !yt_usb_restarting &&
+	    yt5760b_usb0_device_profile())
+		mod_delayed_work(musb->st_wq, &yt_usb_check,
+				 msecs_to_jiffies(750));
+#endif
 #endif
 
 }
@@ -1680,6 +1706,59 @@ void musb_stop(struct musb *musb)
 #endif
 }
 
+#if defined(CONFIG_ATC_AOSP_ENHANCEMENT) && defined(CONFIG_YT5760B_BEZEL_WAKE)
+/*
+ * R15: a disabled pull-up alone left DEVCTL at 0x19 despite PHY_DEV_ACTIVE.
+ * End SESSION and reproduce the off interval of the successful device
+ * transition without ever selecting host mode or driving VBUS.
+ */
+static void yt_usb_recover(struct work_struct *work)
+{
+	struct musb *musb = mtk_musb;
+	unsigned long flags;
+	u8 devctl;
+
+	if (!musb || !yt5760b_usb0_device_profile())
+		return;
+
+	spin_lock_irqsave(&musb->lock, flags);
+	if (yt_usb_paused || musb->is_host || musb->role_switch_state ||
+	    !musb->power || !musb->softconnect || !musb->gadget_driver ||
+	    musb->g.speed != USB_SPEED_UNKNOWN)
+		goto out;
+
+	devctl = musb_readb(musb->mregs, MUSB_DEVCTL);
+	if (devctl & (MUSB_DEVCTL_BDEVICE | MUSB_DEVCTL_HM))
+		goto out;
+
+	yt_usb_restarting = true;
+	musb_writeb(musb->mregs, MUSB_DEVCTL, 0);
+	set_usb_phy_mode(PHY_IDLE_MODE);
+	musb_stop(musb);
+	spin_unlock_irqrestore(&musb->lock, flags);
+
+	/* The successful trace had 38 ms between PHY save and recovery.
+	 * Keep the prepared clock reference and never sleep under the lock.
+	 */
+	msleep(40);
+
+	spin_lock_irqsave(&musb->lock, flags);
+	/* A waiting suspend drains this worker before saving context.
+	 * Restore the original power reference even if the gadget unbound.
+	 * Role changes run behind us on usb20_st_wq.
+	 */
+	if (!musb->is_host && !musb->power) {
+		musb->xceiv->otg->state = OTG_STATE_B_IDLE;
+		musb_start(musb);
+		DBG(0, "R16 USB0 PHY restart devctl=%02x->%02x\n",
+		    devctl, musb_readb(musb->mregs, MUSB_DEVCTL));
+	}
+	yt_usb_restarting = false;
+out:
+	spin_unlock_irqrestore(&musb->lock, flags);
+}
+#endif
+
 static void musb_shutdown(struct platform_device *pdev)
 {
 	struct musb *musb = dev_to_musb(&pdev->dev);
@@ -1687,6 +1766,9 @@ static void musb_shutdown(struct platform_device *pdev)
 	unsigned long flags;
 	#endif
 
+#if defined(CONFIG_ATC_AOSP_ENHANCEMENT) && defined(CONFIG_YT5760B_BEZEL_WAKE)
+	yt_usb_quiesce(musb);
+#endif
 	DBG(0, "shut down\n");
 	pr_debug("%s, start to shut down\n", __func__);
 	pm_runtime_get_sync(musb->controller);
@@ -3207,6 +3289,9 @@ static int musb_suspend(struct device *dev)
 		DBG(0,"no device\n");
 		return -1;
 	}
+#ifdef CONFIG_YT5760B_BEZEL_WAKE
+	yt_usb_quiesce(musb);
+#endif
 	DBG(0,"++++ musb_suspend start musb->is_host %d+++\n",musb->is_host);
 	spin_lock_irqsave(&musb->lock, flags);
 	musb->is_active = 0;
@@ -3278,6 +3363,9 @@ static int musb_resume(struct device *dev)
 	musb_platform_enable_clk(musb);
 	platform_musb_resume(musb);
 	musb_restore_context(musb);
+#ifdef CONFIG_YT5760B_BEZEL_WAKE
+	yt_usb_paused = false;
+#endif
 	musb_start(musb);
 	spin_unlock_irqrestore(&musb->lock, flags);
 	musb_resume_flag = false;
