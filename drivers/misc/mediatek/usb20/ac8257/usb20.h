@@ -118,6 +118,7 @@ extern void mt_usb_dev_disconnect(void);
 #endif
 
 #ifdef CONFIG_ATC_AOSP_ENHANCEMENT
+extern bool yt5760b_usb0_device_profile(void);
 extern void musb_set_vbus_by_gpio(int is_on);
 #endif
 

@@ -143,6 +143,19 @@ bool usb20_check_vbus_on(void)
 }
 
 #ifdef CONFIG_ATC_AOSP_ENHANCEMENT
+/* Only the YT5760B Lineage port in the factory USB0 device profile. */
+bool yt5760b_usb0_device_profile(void)
+{
+#ifdef CONFIG_YT5760B_BEZEL_WAKE
+	extern char *saved_command_line;
+
+	return strstr(saved_command_line, "U0_Mod=dev") &&
+	       !strstr(saved_command_line, "U0_Mod=host");
+#else
+	return false;
+#endif
+}
+
 static bool gpio_vbus_on = false;
 module_param(gpio_vbus_on, bool, 0644);
 
@@ -789,7 +802,12 @@ static void do_host_work(struct work_struct *data)
 			__pm_relax(&mtk_musb->usb_lock);
 #endif
 #ifdef CONFIG_ATC_AOSP_ENHANCEMENT
-		mt_usb_set_vbus(mtk_musb, 1);
+		if (yt5760b_usb0_device_profile()) {
+			mt_usb_set_vbus(mtk_musb, 0);
+			musb_set_vbus_by_gpio(0);
+		} else {
+			mt_usb_set_vbus(mtk_musb, 1);
+		}
 #else
 		mt_usb_set_vbus(mtk_musb, 0);
 #endif
@@ -976,8 +994,10 @@ void mt_usb_otg_init(struct musb *musb)
 		return;
 	}
 
-	pinctrl_select_state(musb->pinctrl, musb->pinctrl_drvvbus_low);
-	gpio_vbus_on = true;
+	/* The PC supplies VBUS when USB0 starts as a peripheral. */
+	gpio_vbus_on = !yt5760b_usb0_device_profile();
+	pinctrl_select_state(musb->pinctrl, gpio_vbus_on ?
+			     musb->pinctrl_drvvbus_low : musb->pinctrl_drvvbus_high);
 #endif
 }
 void mt_usb_otg_exit(struct musb *musb)

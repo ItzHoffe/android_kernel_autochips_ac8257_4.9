@@ -1436,6 +1436,22 @@ void musb_start(struct musb *musb)
 	} else if (!musb->is_host) {
 		/* device mode enable reset interrupt */
 #ifdef CONFIG_ATC_AOSP_ENHANCEMENT
+		/*
+		 * LK can leave a nonzero address with DEVCTL.BDEVICE clear.
+		 * Reassert peripheral ID before SOFTCONN. Never reset a live
+		 * address on a duplicate connection request.
+		 */
+		if (yt5760b_usb0_device_profile() &&
+		    musb->g.speed == USB_SPEED_UNKNOWN) {
+			u8 before = musb_readb(regs, MUSB_DEVCTL);
+
+			set_usb_phy_mode(PHY_DEV_ACTIVE);
+			musb_writeb(regs, MUSB_FADDR, 0);
+			musb_writeb(regs, MUSB_DEVCTL, MUSB_DEVCTL_SESSION);
+			DBG(0, "R15 USB0 device devctl=%02x->%02x softconn=%d\n",
+			    before, musb_readb(regs, MUSB_DEVCTL), musb->softconnect);
+		}
+
 		intrusbe |= (MUSB_INTR_RESET | MUSB_INTR_SUSPEND | MUSB_INTR_RESUME);
 #else
 		intrusbe |= MUSB_INTR_RESET;
@@ -2928,6 +2944,9 @@ static void mode_shorcut(void)
 		mt_usb_set_vbus(mtk_musb, 0);
 		musb_platform_set_mode(mtk_musb, MUSB_HOST);
 		mt_usb_set_vbus(mtk_musb, 1);
+	} else if (yt5760b_usb0_device_profile()) {
+		mt_usb_set_vbus(mtk_musb, 0);
+		musb_set_vbus_by_gpio(0);
 	} else {
 		mt_usb_set_vbus(mtk_musb, 1);
 	}
@@ -3202,6 +3221,9 @@ static int musb_suspend(struct device *dev)
 		platform_musb_suspend(musb);
 	}
 
+	/* Signal a real detach before deep sleep resets the USB MAC. */
+	if (is_peripheral_active(musb) && yt5760b_usb0_device_profile())
+		gadget_stop(musb);
 	musb_save_context(musb);
 	usb_phy_context_save();
 
@@ -3231,7 +3253,12 @@ static int musb_resume(struct device *dev)
 
 	DBG(0,"++++ musb_resume start musb->is_host %d++++\n",musb->is_host);
 #ifdef CONFIG_ATC_AOSP_ENHANCEMENT
-	musb_set_vbus_by_gpio(1);
+	if (!musb->is_host && yt5760b_usb0_device_profile()) {
+		mt_usb_set_vbus(musb, 0);
+		musb_set_vbus_by_gpio(0);
+	} else {
+		musb_set_vbus_by_gpio(1);
+	}
 #endif
 
 	spin_lock_irqsave(&musb->lock, flags);
@@ -3259,7 +3286,8 @@ static int musb_resume(struct device *dev)
 		/* i_am_in_suspend = 0; */
 
 #ifdef CONFIG_ATC_CARPLAY_FEATURE
-	musb_set_vbus_by_gpio(1);
+	if (musb->is_host || !yt5760b_usb0_device_profile())
+		musb_set_vbus_by_gpio(1);
 	carplay_resume();
 #endif
 
