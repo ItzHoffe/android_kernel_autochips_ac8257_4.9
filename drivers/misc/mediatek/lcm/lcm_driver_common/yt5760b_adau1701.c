@@ -32,6 +32,10 @@ static pid_t mute_pair_pid;
 static u64 mute_pair_start;
 static unsigned long mute_pair_deadline;
 static bool init_pending, power_prepared, suspended, digital_override;
+/* Shared by cold programming and resume, serialized by dsp_lock. */
+static const unsigned int retry_ms[] = { 250, 1000, 3000, COLD_SETTLE_MS };
+static unsigned int retries, profile_packet;
+static bool resuming, transfer_nack;
 static void dsp_cold_work(struct work_struct *work);
 static DECLARE_DELAYED_WORK(cold_work, dsp_cold_work);
 static unsigned int route;
@@ -47,6 +51,7 @@ static int send_packet(const u8 *data, size_t size)
 	int ret;
 	last_reg = get_unaligned_be16(data);
 	ret = i2c_master_send(dsp, data, size);
+	transfer_nack = ret == -EREMOTEIO;
 	return ret == size ? 0 : (ret < 0 ? ret : -EIO);
 }
 
@@ -175,6 +180,7 @@ static int program_profile(void)
 			i <= 256 ? 0x400 + 4 * (i - 1) : 4 * (i - 257);
 		if (pos + len > profile->size || get_unaligned_be16(p + pos) != addr)
 			return -EINVAL;
+		profile_packet = i;
 		ret = send_packet(p + pos, len);
 		if (ret)
 			return ret;
@@ -182,6 +188,7 @@ static int program_profile(void)
 	}
 	if (pos != profile->size)
 		return -EINVAL;
+	profile_packet = 515;
 	probe_step = "initial input route";
 	ret = set_route(route);
 	if (!ret) {
@@ -215,6 +222,61 @@ static int power_up_dsp(void)
 	return 0;
 }
 
+static void init_failure(int ret)
+{
+	init_pending = ready = false;
+	reload_failed = true;
+	update_amp();
+	scnprintf(probe_report, sizeof(probe_report),
+		  "%s %s errno=%d reg=%#x packet=%u retries=%u",
+		  resuming ? "resume" : "cold", probe_step, ret, last_reg,
+		  profile_packet, retries);
+	dev_err(&dsp->dev, "R18 DSP failed: %s\n", probe_report);
+}
+
+/* Never continue halfway through a failed profile or enable the amp on
+ * partial configuration. Let Android finish waking between attempts.
+ * Only retry a remote NACK. Pin, format and short-write errors are final.
+ */
+static int restore_profile(void)
+{
+	int ret;
+
+	transfer_nack = false;
+	ret = program_profile();
+
+	if (!ret && digital_override) {
+		probe_step = "initial digital input override";
+		ret = input_gain(4, true);
+	}
+	if (ret == -EREMOTEIO && transfer_nack && retries < ARRAY_SIZE(retry_ms)) {
+		unsigned int delay = retry_ms[retries++];
+
+		init_pending = true;
+		ready = false;
+		update_amp();
+		scnprintf(probe_report, sizeof(probe_report),
+			  "%s NACK %s reg=%#x packet=%u retry=%u in %ums",
+			  resuming ? "resume" : "cold", probe_step, last_reg,
+			  profile_packet, retries, delay);
+		dev_warn(&dsp->dev, "R18 DSP %s\n", probe_report);
+		schedule_delayed_work(&cold_work, msecs_to_jiffies(delay));
+		return 0;
+	}
+	if (ret) {
+		init_failure(ret);
+		return ret;
+	}
+
+	init_pending = reload_failed = digital_override = false;
+	ready = true;
+	update_amp();
+	strscpy(probe_report, "attached", sizeof(probe_report));
+	dev_info(&dsp->dev, "R18 DSP %s complete retries=%u gain_set=%d muted=%d\n",
+		 resuming ? "resume" : "cold", retries, have_gain, output_muted());
+	return 0;
+}
+
 static void dsp_cold_work(struct work_struct *work)
 {
 	int ret;
@@ -222,37 +284,22 @@ static void dsp_cold_work(struct work_struct *work)
 	mutex_lock(&dsp_lock);
 	if (!init_pending || suspended)
 		goto out;
-	if (!power_prepared) {
+	/* If the first retry also NACKed, replay the known board reset
+	 * once with the amp muted. Do not toggle the supply or the MCU. */
+	if (!power_prepared || retries == 2) {
 		ret = power_up_dsp();
-		if (ret)
-			goto failed;
+		if (ret) {
+			init_failure(ret);
+			goto out;
+		}
 		power_prepared = true;
-		strscpy(probe_report, "waiting for DSP settle", sizeof(probe_report));
-		schedule_delayed_work(&cold_work, msecs_to_jiffies(COLD_SETTLE_MS));
-		goto out;
+		if (!retries) {
+			strscpy(probe_report, "waiting for DSP settle", sizeof(probe_report));
+			schedule_delayed_work(&cold_work, msecs_to_jiffies(COLD_SETTLE_MS));
+			goto out;
+		}
 	}
-
-	ret = program_profile();
-	if (!ret && digital_override) {
-		probe_step = "initial digital input override";
-		ret = input_gain(4, true);
-	}
-	if (ret)
-		goto failed;
-
-	init_pending = false;
-	digital_override = false;
-	ready = true;
-	update_amp();
-	strscpy(probe_report, "attached", sizeof(probe_report));
-	dev_info(&dsp->dev, "cold DSP initialization complete\n");
-	goto out;
-failed:
-	init_pending = false;
-	update_amp();
-	scnprintf(probe_report, sizeof(probe_report), "%s errno=%d reg=%#x",
-		  probe_step, ret, last_reg);
-	dev_err(&dsp->dev, "cold DSP initialization failed: %s\n", probe_report);
+	restore_profile();
 out:
 	mutex_unlock(&dsp_lock);
 }
@@ -405,6 +452,8 @@ static int attach_dsp(struct i2c_client *client, const struct i2c_device_id *id)
 		goto put_pins;
 	mutex_lock(&dsp_lock);
 	dsp = client;
+	retries = profile_packet = 0;
+	resuming = false;
 	route = 0x6b;
 	have_gain = muted = reload_failed = false;
 	ready = power_prepared = suspended = digital_override = false;
@@ -474,15 +523,20 @@ static int dsp_resume(struct device *dev)
 
 	mutex_lock(&dsp_lock);
 	suspended = false;
-	if (init_pending) {
+	/* Only an interrupted cold settle needs the original 18 s delay.
+	 * A cancelled resume retry starts a fresh, bounded resume instead. */
+	if (init_pending && !resuming && !retries) {
 		schedule_delayed_work(&cold_work, 0);
 	} else {
+		resuming = true;
+		retries = profile_packet = 0;
 		ret = power_up_dsp();
-		if (!ret)
-			ret = program_profile();
-		ready = !ret;
-		reload_failed = false;
-		update_amp();
+		if (ret) {
+			init_failure(ret);
+		} else {
+			power_prepared = true;
+			ret = restore_profile();
+		}
 	}
 	mutex_unlock(&dsp_lock);
 	return ret;
