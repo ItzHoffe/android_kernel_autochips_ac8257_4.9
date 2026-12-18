@@ -13,6 +13,7 @@
  *	Greg Kroah-Hartman	<greg@kroah.com>
  */
 
+#include <linux/suspend.h>
 #include <linux/spinlock.h>
 #include <linux/string.h>
 #include <linux/kobject.h>
@@ -603,6 +604,12 @@ int kobject_uevent_env(struct kobject *kobj, enum kobject_action action,
 		mutex_unlock(&uevent_sock_mutex);
 		goto exit;
 	}
+#ifdef CONFIG_YT5760B_ACC_WAKE_GUARD
+	/* Identify the notification class without recording device paths or payloads. */
+	if (READ_ONCE(pm_suspend_target_state) != PM_SUSPEND_ON)
+		pr_info_ratelimited("R17 uevent subsystem=%s action=%s task=%s\n",
+				    subsystem, action_string, current->comm);
+#endif
 	retval = kobject_uevent_net_broadcast(kobj, env, action_string,
 					      devpath);
 	mutex_unlock(&uevent_sock_mutex);

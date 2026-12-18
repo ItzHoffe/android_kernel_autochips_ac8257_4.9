@@ -433,9 +433,6 @@ static void gadget_info_attr_release(struct config_item *item)
 	WARN_ON(!list_empty(&gi->string_list));
 	WARN_ON(!list_empty(&gi->available_func));
 	kfree(gi->composite.gadget_driver.function);
-#if defined(CONFIG_USB_CONFIGFS_UEVENT) && defined(CONFIG_YT5760B_ACC_WAKE_GUARD)
-	cancel_work_sync(&gi->work);
-#endif
 	kfree(gi);
 }
 
@@ -2053,6 +2050,10 @@ err:
 
 static void gadgets_drop(struct config_group *group, struct config_item *item)
 {
+#if defined(CONFIG_USB_CONFIGFS_UEVENT) && defined(CONFIG_YT5760B_ACC_WAKE_GUARD)
+	if (!acm_shortcut())
+		cancel_work_sync(&to_gadget_info(item)->work);
+#endif
 	config_item_put(item);
 	android_device_destroy();
 }
