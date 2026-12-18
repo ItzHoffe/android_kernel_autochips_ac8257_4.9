@@ -13,7 +13,6 @@
  *	Greg Kroah-Hartman	<greg@kroah.com>
  */
 
-#include <linux/suspend.h>
 #include <linux/spinlock.h>
 #include <linux/string.h>
 #include <linux/kobject.h>
@@ -458,6 +457,10 @@ static void zap_modalias_env(struct kobj_uevent_env *env)
 	}
 }
 
+#if defined(CONFIG_YT5760B_ACC_WAKE_GUARD) && defined(CONFIG_SUSPEND)
+extern bool yt5760b_in_device_suspend(void);
+#endif
+
 /**
  * kobject_uevent_env - send an uevent with environmental data
  *
@@ -604,9 +607,9 @@ int kobject_uevent_env(struct kobject *kobj, enum kobject_action action,
 		mutex_unlock(&uevent_sock_mutex);
 		goto exit;
 	}
-#ifdef CONFIG_YT5760B_ACC_WAKE_GUARD
+#if defined(CONFIG_YT5760B_ACC_WAKE_GUARD) && defined(CONFIG_SUSPEND)
 	/* Identify the notification class without recording device paths or payloads. */
-	if (READ_ONCE(pm_suspend_target_state) != PM_SUSPEND_ON)
+	if (yt5760b_in_device_suspend())
 		pr_info_ratelimited("R17 uevent subsystem=%s action=%s task=%s\n",
 				    subsystem, action_string, current->comm);
 #endif

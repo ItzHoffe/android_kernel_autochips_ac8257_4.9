@@ -56,6 +56,16 @@ suspend_state_t mem_sleep_default = PM_SUSPEND_MAX;
 suspend_state_t pm_suspend_target_state;
 EXPORT_SYMBOL_GPL(pm_suspend_target_state);
 
+#ifdef CONFIG_YT5760B_ACC_WAKE_GUARD
+/* Keep PM type definitions out of the vendor kobject ABI. */
+bool yt5760b_in_device_suspend(void);
+bool yt5760b_in_device_suspend(void)
+{
+	return READ_ONCE(pm_suspend_target_state) != PM_SUSPEND_ON;
+}
+#endif
+
+
 unsigned int pm_suspend_global_flags;
 EXPORT_SYMBOL_GPL(pm_suspend_global_flags);
 
