@@ -628,6 +628,19 @@ static int yt_dp_return_handle(unsigned long param, u64 handle)
 	return put_user(handle, &job->handle);
 }
 
+/* Only validated YT vendor requests initiate the firmware handoff. */
+static int yt_dp_acquire(void)
+{
+#if defined(CONFIG_ATC_AOSP_ENHANCEMENT) && defined(CONFIG_ATC_BACKCAR) && defined(CONFIG_YT5760B_GT915_LVDS_720P)
+	extern atomic_t arm2_running;
+	extern int yt5760b_cmdq_handoff(void);
+
+	if (atomic_read_acquire(&arm2_running))
+		return yt5760b_cmdq_handoff();
+#endif
+	return 0;
+}
+
 static s32 cmdq_driver_ioctl_exec_command(struct file *pf,
 	unsigned long param, bool vendor_dp)
 {
@@ -652,6 +665,12 @@ static s32 cmdq_driver_ioctl_exec_command(struct file *pf,
 			command.regRequest.count,
 			command.blockSize, command.prop_size);
 		return -EINVAL;
+	}
+
+	if (vendor_dp) {
+		status = yt_dp_acquire();
+		if (status)
+			return status;
 	}
 
 	status = cmdq_driver_copy_handle_prop_from_user(&command);
@@ -717,6 +736,12 @@ static s32 cmdq_driver_ioctl_async_job_exec(struct file *pf,
 			job.command.regRequest.count,
 			job.command.blockSize, job.command.prop_size);
 		return -EINVAL;
+	}
+
+	if (vendor_dp) {
+		status = yt_dp_acquire();
+		if (status)
+			return status;
 	}
 
 	/* backup */
@@ -1024,7 +1049,7 @@ static long cmdq_ioctl(struct file *pf, unsigned int code,
 	case YT_DP_EXEC:
 	case CMDQ_IOCTL_EXEC_COMMAND:
 #ifdef CONFIG_ATC_AOSP_ENHANCEMENT
-		if (atomic_read(&arm2_running)) {
+		if (code != YT_DP_EXEC && atomic_read(&arm2_running)) {
 			CMDQ_LOG("%s f:0x%p CMDQ_IOCTL_EXEC_COMMAND, arm2 not exit return directly\n", __func__, pf);
 			return status;
 		}
@@ -1039,11 +1064,9 @@ static long cmdq_ioctl(struct file *pf, unsigned int code,
 	case CMDQ_IOCTL_ASYNC_JOB_EXEC:
 		CMDQ_SYSTRACE_BEGIN("%s_async_job_exec\n", __func__);
 #ifdef CONFIG_ATC_AOSP_ENHANCEMENT
-		if (atomic_read(&arm2_running)) {
+		if (code != YT_DP_SUBMIT && atomic_read(&arm2_running)) {
 			struct cmdqJobStruct job;
 
-			if (code == YT_DP_SUBMIT)
-				return yt_dp_return_handle(param, MDP_INVALID_HANDLE);
 
 			if (copy_from_user(&job, (void *)param, sizeof(job))) {
 				CMDQ_ERR("%s CMDQ_IOCTL_ASYNC_JOB_EXEC copy_from_user failed\n", __func__);

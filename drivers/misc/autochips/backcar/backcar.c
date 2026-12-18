@@ -107,6 +107,8 @@ struct memory_info {
  */
 static DECLARE_WAIT_QUEUE_HEAD(arm2_resp_wq);
 static bool arm2_resp_received;
+static bool yt_backcar_initialized;
+static bool yt_dp_pending; /* serialized by g_ioctl_mutex */
 static unsigned g_arm2backcarstatus = ARM2_STATUS_UNKNOWN;
 #endif
 
@@ -226,7 +228,7 @@ static irqreturn_t backcar_isr_handler(int irq, void *dev_id)
 	}
 
 	if (u4MessageID == MSG_ARM2_RESPONSE) {
-		WRITE_ONCE(arm2_resp_received, true);
+		smp_store_release(&arm2_resp_received, true);
 		wake_up(&arm2_resp_wq);
 	} else {
 		BACKCAR_LOG(BACKCAR_INFO, "ARM2 message %u is not the response to APP_READY\n", u4MessageID);
@@ -317,6 +319,101 @@ static void backcar_force_stop_arm2(void)
 }
 #endif
 
+/* LineageOS lacks the factory APP_READY caller. Never take MDP
+ * ownership just because a timer elapsed. Keep a late response for
+ * the next request, including the normal suspend path.
+ */
+static int backcar_ready(bool dp, void __user *argp)
+{
+	int ret = 0;
+	long waited;
+
+	if (dp) {
+		if (!smp_load_acquire(&yt_backcar_initialized))
+			return -ENODEV;
+		if (!mutex_trylock(&g_ioctl_mutex))
+			return -EBUSY;
+	} else {
+		mutex_lock(&g_ioctl_mutex);
+	}
+	if (arm2_exit)
+		goto out;
+#ifdef CONFIG_ATC_ARM2_ENABLE
+#ifdef CONFIG_PM_WAKELOCKS
+	__pm_stay_awake(&bc_wake_lock);
+#else
+	wake_lock(&bc_wake_lock);
+#endif
+	if (!yt_dp_pending || (!dp && !smp_load_acquire(&arm2_resp_received))) {
+		WRITE_ONCE(arm2_resp_received, false);
+		g_arm2backcarstatus = ARM2_STATUS_UNKNOWN;
+		yt_dp_pending = dp;
+		backcar_send_message(MSG_COMBINE(MODULE_BCAR, MSG_ANDROID_APP_READY),
+				     0, 0, 0);
+	}
+	waited = wait_event_interruptible_timeout(arm2_resp_wq,
+			smp_load_acquire(&arm2_resp_received),
+			dp ? msecs_to_jiffies(750) : MAX_SCHEDULE_TIMEOUT);
+	if (waited <= 0 || (dp && g_arm2backcarstatus != ARM2_STATUS_NO_BACK_CAR)) {
+		ret = waited < 0 ? waited : (!waited ? -ETIMEDOUT : -EBUSY);
+		if (waited > 0)
+			yt_dp_pending = false;
+		if (dp)
+			pr_warn_ratelimited("R20 CMDQ ARM2 handoff deferred %d status=%u\n",
+					    ret, g_arm2backcarstatus);
+#ifdef CONFIG_PM_WAKELOCKS
+		__pm_relax(&bc_wake_lock);
+#else
+		wake_unlock(&bc_wake_lock);
+#endif
+		goto out;
+	}
+	yt_dp_pending = false;
+	BACKCAR_LOG(BACKCAR_INFO, "wait arm2 interrupt done\n");
+	isp_larb_clock_off();
+	cmdq_disable_all_clock(1);
+	rsv_cpu_notifier_call_chain(
+			RSV_CPU_EVENT(RSV_CPU_EVENT_RELEASE, ARM2_FISHEYE_USE_CPU), NULL);
+	#ifdef CONFIG_PM_WAKELOCKS
+	__pm_relax(&bc_wake_lock);
+	#else
+	wake_unlock(&bc_wake_lock);
+	#endif
+	arm2_exit = true;
+#else
+	arm2_exit = true;
+#endif
+#ifdef CONFIG_MEMBLK_RELEASE_POLICY
+	if(!is_free_reserved_memory){
+		backcar_free_arm2_region((phys_addr_t)backcar_ui_base_pa,(phys_addr_t)vramsize);
+		backcar_free_arm2_region((phys_addr_t)backcar_mdp_base_pa,(phys_addr_t)backcar_mdp_size);
+		backcar_free_arm2_region((phys_addr_t)backcar_isp_base_pa,(phys_addr_t)backcar_isp_mem_size);
+		is_free_reserved_memory = true;
+		BACKCAR_LOG(BACKCAR_INFO, "free arm2 reserved memory done\n");
+	}else{
+		BACKCAR_LOG(BACKCAR_ERR, "arm2 backcar ui already free!");
+	}
+#endif
+#ifdef CONFIG_ATC_ARM2_ENABLE
+	atomic_set_release(&arm2_running, 0);
+	if (dp)
+		pr_info("R20 CMDQ ARM2 handoff acknowledged\n");
+	else if (argp)
+		ret = copy_to_user(argp, &g_arm2backcarstatus, sizeof(unsigned));
+#endif
+out:
+	mutex_unlock(&g_ioctl_mutex);
+	return ret;
+}
+
+#if defined(CONFIG_YT5760B_GT915_LVDS_720P)
+int yt5760b_cmdq_handoff(void);
+int yt5760b_cmdq_handoff(void)
+{
+	return backcar_ready(true, NULL);
+}
+#endif
+
 static long backcar_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 {
 	void __user *argp = (void __user *)arg;
@@ -347,70 +444,7 @@ static long backcar_ioctl(struct file *file, unsigned int cmd, unsigned long arg
 	switch(cmd){
 		case IOCTL_FSC_NOTIFY_APP_READY:
 		{
-			BACKCAR_LOG(BACKCAR_INFO, "execute IOCTL_FSC_NOTIFY_APP_READY ioctl and version is %s\n", BACKCAR_VERSION);
-			mutex_lock(&g_ioctl_mutex);
-			if (arm2_exit) {
-				BACKCAR_LOG(BACKCAR_INFO, "wait arm2 already exit done\n");
-				mutex_unlock(&g_ioctl_mutex);
-				break;
-			}
-#ifdef CONFIG_ATC_ARM2_ENABLE
-			WRITE_ONCE(arm2_resp_received, false);
-
-			BACKCAR_LOG(BACKCAR_INFO, "Inform Arm2, Arm1 Backcar apk is ready\n");
-			#ifdef CONFIG_PM_WAKELOCKS
-			__pm_stay_awake(&bc_wake_lock);
-			#else
-			wake_lock(&bc_wake_lock);
-			#endif
-			backcar_send_message(MSG_COMBINE(MODULE_BCAR, MSG_ANDROID_APP_READY),0,0,0);
-			BACKCAR_LOG(BACKCAR_INFO, "wait arm2 interrupt before schedule\n");
-			if (wait_event_interruptible(arm2_resp_wq, READ_ONCE(arm2_resp_received))) {
-				BACKCAR_LOG(BACKCAR_WARNING, "interrupted by system signal\n");
-				ret = -ERESTARTSYS;
-				#ifdef CONFIG_PM_WAKELOCKS
-				__pm_relax(&bc_wake_lock);
-				#else
-				wake_unlock(&bc_wake_lock);
-				#endif
-				mutex_unlock(&g_ioctl_mutex);
-				break;
-			}
-
-			BACKCAR_LOG(BACKCAR_INFO, "wait arm2 interrupt done\n");
-			isp_larb_clock_off();
-			atomic_set(&arm2_running, 0);
-			cmdq_disable_all_clock(1);
-			rsv_cpu_notifier_call_chain(
-					RSV_CPU_EVENT(RSV_CPU_EVENT_RELEASE, ARM2_FISHEYE_USE_CPU), NULL);
-			#ifdef CONFIG_PM_WAKELOCKS
-			__pm_relax(&bc_wake_lock);
-			#else
-			wake_unlock(&bc_wake_lock);
-			#endif
-			arm2_exit = true;
-#else
-			arm2_exit = true;
-#endif
-#ifdef CONFIG_MEMBLK_RELEASE_POLICY
-			if(!is_free_reserved_memory){
-				backcar_free_arm2_region((phys_addr_t)backcar_ui_base_pa,(phys_addr_t)vramsize);
-				backcar_free_arm2_region((phys_addr_t)backcar_mdp_base_pa,(phys_addr_t)backcar_mdp_size);
-				backcar_free_arm2_region((phys_addr_t)backcar_isp_base_pa,(phys_addr_t)backcar_isp_mem_size);
-				is_free_reserved_memory = true;
-				BACKCAR_LOG(BACKCAR_INFO, "free arm2 reserved memory done\n");
-			}else{
-				BACKCAR_LOG(BACKCAR_ERR, "arm2 backcar ui already free!");
-			}
-#endif
-#ifdef CONFIG_ATC_ARM2_ENABLE
-			ret = copy_to_user(argp, &g_arm2backcarstatus, sizeof(unsigned));
-			if (ret != 0) {
-				BACKCAR_LOG(BACKCAR_ERR, "copy arm2 backcar status to userspace bc_failed\n");
-			}
-#endif
-
-			mutex_unlock(&g_ioctl_mutex);
+			ret = backcar_ready(false, argp);
 		}
 		break;
 		case IOCTL_BC_GPIOINIT:
@@ -698,6 +732,7 @@ static int __init backcar_drv_init(void)
 	#else
 	wake_lock_init(&bc_wake_lock, WAKE_LOCK_SUSPEND, "bc_lock_wakelock");
 	#endif
+	smp_store_release(&yt_backcar_initialized, true);
 	BACKCAR_LOG(BACKCAR_INFO, "leave\n");
 	return ret;
 }

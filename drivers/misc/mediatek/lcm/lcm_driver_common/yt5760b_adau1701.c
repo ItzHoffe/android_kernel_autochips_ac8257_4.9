@@ -284,8 +284,25 @@ static void dsp_cold_work(struct work_struct *work)
 	mutex_lock(&dsp_lock);
 	if (!init_pending || suspended)
 		goto out;
-	/* If the first retry also NACKed, replay the known board reset
-	 * once with the amp muted. Do not toggle the supply or the MCU. */
+	/* Repeated address NACKs at packet zero survived a warm reset on
+	 * R19. On this board only, cycle the DSP enable once before the
+	 * last two attempts. Keep the amp muted until full profile replay.
+	 */
+	if (retries == 3 && transfer_nack && !profile_packet && last_reg == 0x081c) {
+		gpio_set_value_cansleep(amp, 0);
+		dev_warn(&dsp->dev, "R20 DSP recovering first-packet NACK\n");
+		ret = select_pin("adau1701_rst1");
+		if (!ret) {
+			msleep(50);
+			ret = select_pin("adau1701_3v3en0");
+		}
+		if (ret) {
+			init_failure(ret);
+			goto out;
+		}
+		msleep(300);
+		power_prepared = false;
+	}
 	if (!power_prepared || retries == 2) {
 		ret = power_up_dsp();
 		if (ret) {
