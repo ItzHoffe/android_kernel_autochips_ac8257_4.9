@@ -157,6 +157,9 @@ void vol_down_long_press(unsigned long pressed)
 #ifdef CONFIG_KPD_PWRKEY_USE_PMIC
 void kpd_pwrkey_pmic_handler(unsigned long pressed)
 {
+#ifdef CONFIG_YT5760B_ACC_WAKE_GUARD
+	pr_info_ratelimited("R17 PMIC power pressed=%lu\n", pressed);
+#endif
 	kpd_print("Power Key generate, pressed=%ld\n", pressed);
 	if (!kpd_input_dev) {
 		kpd_print("KPD input device not ready\n");

@@ -395,6 +395,9 @@ void kernel_restart(char *cmd)
 	char aut_recovery_prefix[] = ATCAUTORECOVERYPREFIX;
 	char *atc_recovery_cmd = NULL;
 	int ret = 0;
+#ifdef CONFIG_YT5760B_ACC_WAKE_GUARD
+	pr_emerg("R17 kernel_restart task=%s pid=%d\n", current->comm, current->pid);
+#endif
 	if ((cmd != NULL) && (strlen(cmd) > strlen(aut_recovery_prefix))) {
 		if (strncmp(cmd, aut_recovery_prefix, strlen(aut_recovery_prefix)) == 0) {
 			atc_recovery_cmd = cmd + strlen(aut_recovery_prefix);
@@ -453,6 +456,9 @@ EXPORT_SYMBOL_GPL(kernel_halt);
  */
 void kernel_power_off(void)
 {
+#ifdef CONFIG_YT5760B_ACC_WAKE_GUARD
+	pr_emerg("R17 kernel_power_off task=%s pid=%d\n", current->comm, current->pid);
+#endif
 	kernel_shutdown_prepare(SYSTEM_POWER_OFF);
 	if (pm_power_off_prepare)
 		pm_power_off_prepare();

@@ -699,6 +699,10 @@ int pm_suspend(suspend_state_t state)
 
 	pr_info("suspend entry (%s)\n", mem_sleep_labels[state]);
 	error = enter_state(state);
+#ifdef CONFIG_YT5760B_ACC_WAKE_GUARD
+	pr_info("R17 suspend result=%d elapsed_boot_ms=%lld\n", error,
+		(long long)ktime_to_ms(ktime_get_boottime()));
+#endif
 	if (error) {
 		suspend_stats.fail++;
 		dpm_save_failed_errno(error);

@@ -562,6 +562,13 @@ static void wakeup_source_activate(struct wakeup_source *ws)
 static void wakeup_source_report_event(struct wakeup_source *ws, bool hard)
 {
 	ws->event_count++;
+#ifdef CONFIG_YT5760B_ACC_WAKE_GUARD
+	if (READ_ONCE(events_check_enabled) && ws->name &&
+	    (!strcmp(ws->name, "bt_drv") || !strcmp(ws->name, "NETLINK")))
+		pr_info_ratelimited("R17 wake=%s events=%lu task=%s active=%u\n",
+				    ws->name, (unsigned long)ws->event_count,
+				    current->comm, (unsigned int)ws->active);
+#endif
 	/* This is racy, but the counter is approximate anyway. */
 	if (events_check_enabled)
 		ws->wakeup_count++;
