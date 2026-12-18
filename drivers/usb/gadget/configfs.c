@@ -433,6 +433,9 @@ static void gadget_info_attr_release(struct config_item *item)
 	WARN_ON(!list_empty(&gi->string_list));
 	WARN_ON(!list_empty(&gi->available_func));
 	kfree(gi->composite.gadget_driver.function);
+#if defined(CONFIG_USB_CONFIGFS_UEVENT) && defined(CONFIG_YT5760B_ACC_WAKE_GUARD)
+	cancel_work_sync(&gi->work);
+#endif
 	kfree(gi);
 }
 
@@ -1500,6 +1503,21 @@ err_comp_cleanup:
 }
 
 #ifdef CONFIG_USB_CONFIGFS_UEVENT
+/* USB0 drops its pull-up in system suspend. Sending DISCONNECTED to
+ * frozen healthd via its EPOLLWAKEUP socket can abort that same suspend.
+ * Keep all transitions on one queue. android_work samples current state
+ * under cdev->lock after thaw, including a reconnect during the freeze.
+ * This only defers notifications, never endpoint or PHY operations.
+ */
+static void android_queue_state(struct gadget_info *gi)
+{
+#ifdef CONFIG_YT5760B_ACC_WAKE_GUARD
+	queue_work(system_freezable_wq, &gi->work);
+#else
+	schedule_work(&gi->work);
+#endif
+}
+
 static void android_work(struct work_struct *data)
 {
 	struct gadget_info *gi = container_of(data, struct gadget_info, work);
@@ -1717,7 +1735,7 @@ static int android_setup(struct usb_gadget *gadget,
 	spin_lock(&cdev->lock);
 	if (!gi->connected) {
 		gi->connected = 1;
-		schedule_work(&gi->work);
+		android_queue_state(gi);
 	}
 	spin_unlock(&cdev->lock);
 	list_for_each_entry(fi, &gi->available_func, cfs_list) {
@@ -1739,7 +1757,7 @@ static int android_setup(struct usb_gadget *gadget,
 	spin_lock(&cdev->lock);
 	if (c->bRequest == USB_REQ_SET_CONFIGURATION &&
 						cdev->config) {
-		schedule_work(&gi->work);
+		android_queue_state(gi);
 	}
 	spin_unlock(&cdev->lock);
 	spin_unlock_irqrestore(&gi->spinlock, flags);
@@ -1778,7 +1796,7 @@ static void android_disconnect(struct usb_gadget *gadget)
 	if (strstr(current->comm, "init") && !in_interrupt())
 		pr_notice("%s, skip work\n", __func__);
 	else
-		schedule_work(&gi->work);
+		android_queue_state(gi);
 	composite_disconnect(gadget);
 }
 #endif
