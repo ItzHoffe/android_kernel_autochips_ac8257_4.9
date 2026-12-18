@@ -563,13 +563,83 @@ static void cmdq_release_handle_property(struct cmdqCommandStruct *command)
 	command->prop_size = 0;
 }
 
-static s32 cmdq_driver_ioctl_exec_command(struct file *pf, unsigned long param)
+/*
+ * YT5760B ARM64 libdpframework: sync and async share a 504-byte
+ * command. The first 88 bytes match v3. From debugRegDump onward
+ * the vendor offsets are eight bytes later. Only the non-secure
+ * conversion path is known. Never guess the vendor ISP/CPR layout.
+ */
+struct yt_dp_command {
+	u8 prefix[88];
+	u8 unsupported[316];
+	u32 debug;
+	u64 reserved;
+	u32 prop_size;
+	u32 pad;
+	u64 prop_addr;
+	u8 profile[56];
+	u64 debug_str;
+	u32 debug_len;
+	u32 tail;
+};
+
+struct yt_dp_job {
+	struct yt_dp_command command;
+	u64 handle;
+};
+
+#define YT_DP_EXEC _IOW('x', 3, struct yt_dp_command)
+#define YT_DP_SUBMIT _IOW('x', 5, struct yt_dp_job)
+
+static noinline int yt_dp_import(struct cmdqCommandStruct *cmd,
+	unsigned long param)
+{
+	struct yt_dp_command src;
+
+	BUILD_BUG_ON(sizeof(*cmd) != 496);
+	BUILD_BUG_ON(offsetof(struct cmdqCommandStruct, secData) != 88);
+	BUILD_BUG_ON(offsetof(struct cmdqCommandStruct, debugRegDump) != 396);
+	BUILD_BUG_ON(offsetof(struct yt_dp_command, prop_size) != 416);
+	BUILD_BUG_ON(offsetof(struct yt_dp_command, debug_str) != 488);
+	BUILD_BUG_ON(offsetof(struct yt_dp_job, handle) != 504);
+	BUILD_BUG_ON(sizeof(struct yt_dp_job) != 512);
+
+	if (copy_from_user(&src, (void __user *)param, sizeof(src)))
+		return -EFAULT;
+	if (memchr_inv(src.unsupported, 0, sizeof(src.unsupported)) ||
+	    memchr_inv(src.profile, 0, sizeof(src.profile)) || src.reserved)
+		return -EOPNOTSUPP;
+
+	memset(cmd, 0, sizeof(*cmd));
+	memcpy(cmd, src.prefix, sizeof(src.prefix));
+	cmd->debugRegDump = src.debug;
+	cmd->prop_size = src.prop_size;
+	cmd->prop_addr = src.prop_addr;
+	cmd->userDebugStr = src.debug_str;
+	cmd->userDebugStrLen = src.debug_len;
+	pr_info_once("R19 CMDQ imported vendor DP command\n");
+	return 0;
+}
+
+static int yt_dp_return_handle(unsigned long param, u64 handle)
+{
+	struct yt_dp_job __user *job = (void __user *)param;
+
+	return put_user(handle, &job->handle);
+}
+
+static s32 cmdq_driver_ioctl_exec_command(struct file *pf,
+	unsigned long param, bool vendor_dp)
 {
 	struct cmdqCommandStruct command;
 	struct task_private desc_private = {0};
 	s32 status;
 
-	if (copy_from_user(&command, (void *)param,
+	if (vendor_dp) {
+		status = yt_dp_import(&command, param);
+		if (status)
+			return status;
+	} else if (copy_from_user(&command, (void *)param,
 		sizeof(struct cmdqCommandStruct)))
 		return -EFAULT;
 
@@ -621,7 +691,7 @@ static s32 cmdq_driver_ioctl_query_usage(struct file *pf, unsigned long param)
 }
 
 static s32 cmdq_driver_ioctl_async_job_exec(struct file *pf,
-	unsigned long param)
+	unsigned long param, bool vendor_dp)
 {
 	struct cmdqJobStruct job;
 	struct task_private desc_private = {0};
@@ -629,7 +699,11 @@ static s32 cmdq_driver_ioctl_async_job_exec(struct file *pf,
 	u32 userRegCount;
 	s32 status;
 
-	if (copy_from_user(&job, (void *)param, sizeof(job))) {
+	if (vendor_dp) {
+		status = yt_dp_import(&job.command, param);
+		if (status)
+			return status;
+	} else if (copy_from_user(&job, (void *)param, sizeof(job))) {
 		CMDQ_ERR("copy job from user fail\n");
 		return -EFAULT;
 	}
@@ -708,6 +782,8 @@ static s32 cmdq_driver_ioctl_async_job_exec(struct file *pf,
 	cmdq_driver_destroy_secure_medadata(&job.command);
 
 	job.hJob = (unsigned long)handle;
+	if (vendor_dp)
+		return yt_dp_return_handle(param, job.hJob);
 	if (copy_to_user((void *)param, (void *)&job, sizeof(job))) {
 		CMDQ_ERR("CMDQ_IOCTL_ASYNC_JOB_EXEC copy_to_user failed\n");
 		return -EFAULT;
@@ -945,6 +1021,7 @@ static long cmdq_ioctl(struct file *pf, unsigned int code,
 	CMDQ_VERBOSE("%s code:0x%08x f:0x%p\n", __func__, code, pf);
 
 	switch (code) {
+	case YT_DP_EXEC:
 	case CMDQ_IOCTL_EXEC_COMMAND:
 #ifdef CONFIG_ATC_AOSP_ENHANCEMENT
 		if (atomic_read(&arm2_running)) {
@@ -952,16 +1029,21 @@ static long cmdq_ioctl(struct file *pf, unsigned int code,
 			return status;
 		}
 #endif
-		status = cmdq_driver_ioctl_exec_command(pf, param);
+		status = cmdq_driver_ioctl_exec_command(pf, param,
+			code == YT_DP_EXEC);
 		break;
 	case CMDQ_IOCTL_QUERY_USAGE:
 		status = cmdq_driver_ioctl_query_usage(pf, param);
 		break;
+	case YT_DP_SUBMIT:
 	case CMDQ_IOCTL_ASYNC_JOB_EXEC:
 		CMDQ_SYSTRACE_BEGIN("%s_async_job_exec\n", __func__);
 #ifdef CONFIG_ATC_AOSP_ENHANCEMENT
 		if (atomic_read(&arm2_running)) {
 			struct cmdqJobStruct job;
+
+			if (code == YT_DP_SUBMIT)
+				return yt_dp_return_handle(param, MDP_INVALID_HANDLE);
 
 			if (copy_from_user(&job, (void *)param, sizeof(job))) {
 				CMDQ_ERR("%s CMDQ_IOCTL_ASYNC_JOB_EXEC copy_from_user failed\n", __func__);
@@ -978,7 +1060,8 @@ static long cmdq_ioctl(struct file *pf, unsigned int code,
 			return status;
 		}
 #endif
-		status = cmdq_driver_ioctl_async_job_exec(pf, param);
+		status = cmdq_driver_ioctl_async_job_exec(pf, param,
+			code == YT_DP_SUBMIT);
 		CMDQ_SYSTRACE_END();
 		break;
 	case CMDQ_IOCTL_ASYNC_JOB_WAIT_AND_CLOSE:
