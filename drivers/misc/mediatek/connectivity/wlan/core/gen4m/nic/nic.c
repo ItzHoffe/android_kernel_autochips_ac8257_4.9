@@ -5035,6 +5035,15 @@ uint32_t nicApplyNetworkAddress(IN struct ADAPTER
 		prAdapter->rWifiVar.aucInterfaceAddress[i][0] |= 0x2;
 		prAdapter->rWifiVar.aucInterfaceAddress[i][0] ^=
 			i << MAC_ADDR_LOCAL_ADMIN;
+
+		/* YT5760B: setting the local bit is a no-op on a local
+		 * station address. Keep role zero distinct when AIS is
+		 * activated for scanning. Preserve unicast and local bits
+		 * and leave the low role-index bits available for other roles.
+		 */
+		if (EQUAL_MAC_ADDR(prAdapter->rWifiVar.aucInterfaceAddress[i],
+				   prAdapter->rMyMacAddr))
+			prAdapter->rWifiVar.aucInterfaceAddress[i][0] ^= BIT(7);
 	}
 
 #if CFG_ENABLE_WIFI_DIRECT
