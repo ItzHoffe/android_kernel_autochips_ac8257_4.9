@@ -419,3 +419,20 @@ const struct file_operations sw_sync_debugfs_fops = {
 	.unlocked_ioctl = sw_sync_ioctl,
 	.compat_ioctl	= sw_sync_ioctl,
 };
+
+/* R37: Android libsync falls back to this legacy device when debugfs
+ * is restricted. Each open creates a private timeline. Use the same
+ * fence implementation and compat ABI as the in-tree sync backend.
+ */
+#include <linux/miscdevice.h>
+static struct miscdevice yt_sync_device = {
+ .minor = MISC_DYNAMIC_MINOR,
+ .name = "sw_sync",
+ .fops = &sw_sync_debugfs_fops,
+};
+
+static int __init yt_sync_register(void)
+{
+ return misc_register(&yt_sync_device);
+}
+late_initcall(yt_sync_register);
