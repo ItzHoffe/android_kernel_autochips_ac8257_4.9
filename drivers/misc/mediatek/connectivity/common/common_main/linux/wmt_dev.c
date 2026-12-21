@@ -1497,6 +1497,15 @@ LONG WMT_compat_ioctl(struct file *filp, UINT32 cmd, ULONG arg)
 		case COMPAT_WMT_IOCTL_SET_ROM_PATCH_INFO:
 			ret = WMT_unlocked_ioctl(filp, WMT_IOCTL_SET_ROM_PATCH_INFO, (ULONG)compat_ptr(arg));
 			break;
+		case COMPAT_WMT_IOCTL_GET_VENDOR_PATCH_VERSION:
+			return WMT_unlocked_ioctl(filp, WMT_IOCTL_GET_VENDOR_PATCH_VERSION,
+				(ULONG)compat_ptr(arg));
+		case COMPAT_WMT_IOCTL_SET_ACTIVE_PATCH_VERSION:
+			return WMT_unlocked_ioctl(filp, WMT_IOCTL_SET_ACTIVE_PATCH_VERSION,
+				(ULONG)compat_ptr(arg));
+		case COMPAT_WMT_IOCTL_GET_ACTIVE_PATCH_VERSION:
+			return WMT_unlocked_ioctl(filp, WMT_IOCTL_GET_ACTIVE_PATCH_VERSION,
+				(ULONG)compat_ptr(arg));
 		default: {
 			ret = WMT_unlocked_ioctl(filp, cmd, arg);
 			break;
