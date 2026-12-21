@@ -16,6 +16,14 @@ config SYNC_FILE
 	  Files fds, to the DRM driver for example. More details at
 	  Documentation/sync_file.txt.
 
+config YT5760B_SW_SYNC
+	bool "YT5760B legacy Android software sync device"
+	depends on MACH_AC8257 && SW_SYNC
+	help
+	  Provide /dev/sw_sync for legacy Android graphics clients that
+	  cannot access the debugfs interface. Restrict access to trusted
+	  clients using device permissions and SELinux policy.
+
 config SW_SYNC
 	bool "Sync File Validation Framework"
 	default n

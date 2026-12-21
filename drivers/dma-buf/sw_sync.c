@@ -15,6 +15,7 @@
  */
 
 #include <linux/file.h>
+#include <linux/miscdevice.h>
 #include <linux/fs.h>
 #include <linux/uaccess.h>
 #include <linux/slab.h>
@@ -419,3 +420,17 @@ const struct file_operations sw_sync_debugfs_fops = {
 	.unlocked_ioctl = sw_sync_ioctl,
 	.compat_ioctl	= sw_sync_ioctl,
 };
+
+#ifdef CONFIG_YT5760B_SW_SYNC
+static struct miscdevice yt5760b_sync_device = {
+	.minor = MISC_DYNAMIC_MINOR,
+	.name = "sw_sync",
+	.fops = &sw_sync_debugfs_fops,
+};
+
+static int __init yt5760b_sync_register(void)
+{
+	return misc_register(&yt5760b_sync_device);
+}
+late_initcall(yt5760b_sync_register);
+#endif
