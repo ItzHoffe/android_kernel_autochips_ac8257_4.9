@@ -4,6 +4,7 @@
  */
 
 #include "bt.h"
+#include <linux/compat.h>
 #include <linux/pm_wakeup.h>
 #include <linux/version.h>
 #include <linux/pm_qos.h>
@@ -702,6 +703,22 @@ long BT_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 
 long BT_compat_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 {
+#ifdef CONFIG_COMPAT
+	switch (cmd) {
+	case _IOR(COMBO_IOC_MAGIC, 2, compat_uptr_t):
+		cmd = COMBO_IOCTL_BT_IC_HW_VER;
+		break;
+	case _IOR(COMBO_IOC_MAGIC, 3, compat_uptr_t):
+		cmd = COMBO_IOCTL_BT_IC_FW_VER;
+		break;
+	case _IOW(COMBO_IOC_MAGIC, 4, compat_uptr_t):
+		cmd = COMBO_IOCTL_BT_HOST_DEBUG;
+		break;
+	default:
+		return BT_unlocked_ioctl(filp, cmd, arg);
+	}
+	arg = (unsigned long)compat_ptr(arg);
+#endif
 	return BT_unlocked_ioctl(filp, cmd, arg);
 }
 
